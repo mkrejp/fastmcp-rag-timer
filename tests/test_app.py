@@ -256,6 +256,22 @@ def test_openapi_documents_delete_route(client: TestClient) -> None:
     assert "DeleteDocumentResponse" in payload["components"]["schemas"]
 
 
+def test_openapi_documents_figures_metadata_patch_route(client: TestClient) -> None:
+    """OpenAPI should advertise authenticated PATCH /documents/{doc_id}/figures/metadata."""
+    spec = client.get("/openapi.json")
+    assert spec.status_code == 200
+    payload = spec.json()
+    patch_op = payload["paths"]["/documents/{doc_id}/figures/metadata"]["patch"]
+    schema = patch_op["responses"]["200"]["content"]["application/json"]["schema"]
+    ref = schema.get("$ref", "")
+    if not ref:
+        ref = schema.get("anyOf", [{}])[0].get("$ref", "")
+    assert ref.endswith("PatchFiguresMetadataResponse")
+    assert "PatchFiguresMetadataRequest" in payload["components"]["schemas"]
+    request_schema = payload["components"]["schemas"]["PatchFiguresMetadataRequest"]
+    assert request_schema.get("additionalProperties") is False
+
+
 def test_openapi_documents_metadata_patch_route(client: TestClient) -> None:
     """OpenAPI should advertise authenticated PATCH /documents/{doc_id}/metadata."""
     spec = client.get("/openapi.json")
