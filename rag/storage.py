@@ -199,7 +199,10 @@ def catalog_search_fields(meta: DocumentMeta) -> dict[str, Any]:
 
     ``title``, ``tags``, and ``aliases`` are additive. Missing extra keys
     become empty defaults (``""`` / ``[]``) so new writes stay backward
-    compatible with old index rows that omit them.
+    compatible with old index rows that omit them. When ``extra`` has no
+    display title, fall back to the markdown heading / filename stem used
+    by catalog search so ``write_meta`` without ``extra.title`` does not
+    persist ``title=""`` and block later matching.
     """
     extra = meta.extra if isinstance(meta.extra, dict) else {}
     title = ""
@@ -215,6 +218,12 @@ def catalog_search_fields(meta: DocumentMeta) -> dict[str, Any]:
                     break
             if title:
                 break
+    if not title:
+        from rag.trails_layer_objects import layer_object_display_name
+
+        derived = layer_object_display_name(meta)
+        if isinstance(derived, str) and derived.strip():
+            title = derived.strip()
     return {
         "title": title,
         "tags": _string_list_field(extra.get("tags")),

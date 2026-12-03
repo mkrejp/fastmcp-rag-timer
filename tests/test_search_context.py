@@ -100,7 +100,9 @@ def test_czech_possessive_suffix_strip() -> None:
     assert strip_czech_possessive("vila") == "vila"
 
 
-def _write_mahler_villa(storage: RagStorage) -> DocumentMeta:
+def _write_mahler_villa(
+    storage: RagStorage, *, include_extra_title: bool = True
+) -> DocumentMeta:
     """Persist Vila bratří Mahlerů with colloquial aliases and a Wikidata filename."""
     doc_id = "c790f465-43a7-4889-9850-b75adfcf2091"
     meta = storage.write_processed(
@@ -117,7 +119,8 @@ def _write_mahler_villa(storage: RagStorage) -> DocumentMeta:
             }
         ],
     )
-    meta.extra["title"] = "Vila bratří Mahlerů"
+    if include_extra_title:
+        meta.extra["title"] = "Vila bratří Mahlerů"
     meta.extra["aliases"] = ["Mahlerova vila", "Vila bratrů Mahlerových"]
     meta.extra["tags"] = ["secese"]
     storage.write_meta(meta)
@@ -157,6 +160,25 @@ def test_search_catalog_old_index_entry_without_title_keys(
     hits = search_catalog(storage, query="legacy-prague", limit=10)
     assert len(hits) == 1
     assert hits[0]["filename"] == "legacy-prague.txt"
+
+
+def test_search_catalog_write_meta_without_extra_title(storage: RagStorage) -> None:
+    """write_meta without extra.title still matches heading and colloquial queries."""
+    meta = _write_mahler_villa(storage, include_extra_title=False)
+    assert not str(meta.extra.get("title") or "").strip()
+    heading_hits = search_catalog(storage, query="Vila bratří Mahlerů", limit=10)
+    colloquial_hits = search_catalog(storage, query="mahlerova vila", limit=10)
+    assert [hit["doc_id"] for hit in heading_hits] == [meta.doc_id]
+    assert [hit["doc_id"] for hit in colloquial_hits] == [meta.doc_id]
+    assert heading_hits[0]["title"] == "Vila bratří Mahlerů"
+
+    blanked = [{**entry, "title": ""} for entry in storage.list_documents()]
+    storage._write_index(blanked)
+    blank_heading = search_catalog(storage, query="Vila bratří Mahlerů", limit=10)
+    blank_colloquial = search_catalog(storage, query="mahlerova vila", limit=10)
+    assert [hit["doc_id"] for hit in blank_heading] == [meta.doc_id]
+    assert [hit["doc_id"] for hit in blank_colloquial] == [meta.doc_id]
+    assert blank_heading[0]["title"] == "Vila bratří Mahlerů"
 
 
 def test_search_catalog_lazy_fills_markdown_title_without_rewriting_index(

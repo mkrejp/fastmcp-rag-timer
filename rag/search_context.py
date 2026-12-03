@@ -488,16 +488,32 @@ def _compact_catalog_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     return compact
 
 
+def _search_field_missing(entry: Mapping[str, Any], key: str) -> bool:
+    """Return True when an index search field should be lazy-filled.
+
+    Empty ``title`` (``""`` / whitespace / ``None``) is treated as missing so
+    ``catalog_search_fields`` writes that persist ``title=""`` still pick up
+    the markdown heading. Empty ``tags`` / ``aliases`` lists are valid stored
+    defaults and are not re-read from meta.
+    """
+    if key not in entry:
+        return True
+    value = entry.get(key)
+    if key == "title":
+        return not isinstance(value, str) or not value.strip()
+    return False
+
+
 def _enrich_catalog_entry(
     storage: RagStorage, entry: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Fill missing title/tags/aliases from ``meta.json`` once per process.
 
-    Does not rewrite ``index.json``. Old catalog rows without the new keys
-    still match via this cache.
+    Does not rewrite ``index.json``. Old catalog rows without the new keys,
+    and rows whose ``title`` is empty, still match via this cache.
     """
     merged = dict(entry)
-    missing = [key for key in _SEARCH_FIELD_KEYS if key not in merged]
+    missing = [key for key in _SEARCH_FIELD_KEYS if _search_field_missing(merged, key)]
     if not missing:
         return merged
     doc_id = str(merged.get("doc_id") or "").strip()
