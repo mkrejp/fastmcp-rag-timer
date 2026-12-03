@@ -323,6 +323,32 @@ def test_build_ops_building_and_facade(tmp_path: Path) -> None:
         assert op["fingerprint"] == object_fingerprint(op)
 
 
+def test_upsert_body_forwards_nonempty_aliases(tmp_path: Path) -> None:
+    """Non-empty extra.aliases are sent on Trails upsert and hashed."""
+    meta = _meta(tmp_path, tags=["secese"], geo=_geo())
+    meta.extra["aliases"] = ["Mahlerova vila", "Vila bratrů Mahlerových"]
+    ops = build_layer_object_ops(meta, previously_acked={})
+    upserts = [op for op in ops if op["op"] == "upsert"]
+    assert upserts
+    body = upserts[0]
+    assert body["aliases"] == ["Mahlerova vila", "Vila bratrů Mahlerových"]
+    assert body["fingerprint"] == object_fingerprint(body)
+    without = dict(body)
+    without.pop("aliases")
+    without.pop("fingerprint")
+    assert object_fingerprint(body) != object_fingerprint(without)
+
+
+def test_upsert_body_omits_empty_aliases(tmp_path: Path) -> None:
+    """Empty aliases stay off the Trails body for backward compatibility."""
+    meta = _meta(tmp_path, tags=["secese"], geo=_geo())
+    meta.extra["aliases"] = []
+    ops = build_layer_object_ops(meta, previously_acked={})
+    upserts = [op for op in ops if op["op"] == "upsert"]
+    assert upserts
+    assert "aliases" not in upserts[0]
+
+
 def test_build_ops_absent_when_hidden(tmp_path: Path) -> None:
     """Retracted docs soft-absent previously acked keys."""
     meta = _meta(tmp_path, tags=["secese"], geo=_geo(), doc_status="retracted")

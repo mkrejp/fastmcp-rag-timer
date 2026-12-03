@@ -176,6 +176,52 @@ def _unknown_extra(data: Mapping[str, Any], known: frozenset[str]) -> dict[str, 
     return extra
 
 
+def _string_list_field(value: object) -> list[str]:
+    """Normalize a tags/aliases value to a de-duplicated list of strings."""
+    items: list[str] = []
+    if isinstance(value, str):
+        raw_items: list[object] = [value]
+    elif isinstance(value, list):
+        raw_items = list(value)
+    else:
+        return []
+    for item in raw_items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if text and text not in items:
+            items.append(text)
+    return items
+
+
+def catalog_search_fields(meta: DocumentMeta) -> dict[str, Any]:
+    """Return optional catalog search fields stored on ``index.json``.
+
+    ``title``, ``tags``, and ``aliases`` are additive. Missing extra keys
+    become empty defaults (``""`` / ``[]``) so new writes stay backward
+    compatible with old index rows that omit them.
+    """
+    extra = meta.extra if isinstance(meta.extra, dict) else {}
+    title = ""
+    for key in ("hlavni_prvek", "title", "name", "caption", "label"):
+        value = extra.get(key)
+        if isinstance(value, str) and value.strip():
+            title = value.strip()
+            break
+        if isinstance(value, Mapping):
+            for item in value.values():
+                if isinstance(item, str) and item.strip():
+                    title = item.strip()
+                    break
+            if title:
+                break
+    return {
+        "title": title,
+        "tags": _string_list_field(extra.get("tags")),
+        "aliases": _string_list_field(extra.get("aliases")),
+    }
+
+
 @dataclass
 class ImageMeta:
     """Metadata for one extracted PDF image on disk."""
@@ -538,20 +584,20 @@ class RagStorage:
     def upsert_index_entry(self, meta: DocumentMeta) -> None:
         """Insert or replace a catalog entry for ``meta``."""
         entries = [e for e in self.list_documents() if e.get("doc_id") != meta.doc_id]
-        entries.append(
-            {
-                "doc_id": meta.doc_id,
-                "filename": meta.filename,
-                "mime": meta.mime,
-                "sha256": meta.sha256,
-                "uploaded_at": meta.uploaded_at,
-                "chunk_count": meta.chunk_count,
-                "status": meta.status,
-                "figure_index_version": meta.figure_index_version,
-                "figures_count": meta.figures_count,
-                "figures_status": meta.figures_status,
-            }
-        )
+        entry: dict[str, Any] = {
+            "doc_id": meta.doc_id,
+            "filename": meta.filename,
+            "mime": meta.mime,
+            "sha256": meta.sha256,
+            "uploaded_at": meta.uploaded_at,
+            "chunk_count": meta.chunk_count,
+            "status": meta.status,
+            "figure_index_version": meta.figure_index_version,
+            "figures_count": meta.figures_count,
+            "figures_status": meta.figures_status,
+        }
+        entry.update(catalog_search_fields(meta))
+        entries.append(entry)
         entries.sort(key=lambda e: str(e.get("uploaded_at", "")), reverse=True)
         self._write_index(entries)
 

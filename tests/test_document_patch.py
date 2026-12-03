@@ -156,6 +156,44 @@ def test_patch_document_removes_extra_key(
     assert payload["extra"]["title"] == "Keep me"
 
 
+def test_patch_document_extra_aliases(
+    rag_storage: RagStorage,
+    qdrant_client: QdrantClient,
+    fake_embed: Callable[[str], list[float]],
+) -> None:
+    """PATCH /documents extra.aliases is stored and copied into index.json."""
+    ingested = ingest_bytes(
+        storage=rag_storage,
+        qdrant=qdrant_client,
+        collection_name=COLLECTION,
+        filename="secese_stavba_Q31958159.md",
+        data=b"# Vila bratru Mahleru\nSecese.",
+        embed_fn=fake_embed,
+    )
+    doc_id = str(ingested["doc_id"])
+    result = patch_document(
+        storage=rag_storage,
+        qdrant=qdrant_client,
+        collection_name=COLLECTION,
+        doc_id=doc_id,
+        extra={
+            "title": "Vila bratří Mahlerů",
+            "aliases": ["Mahlerova vila", "Vila bratrů Mahlerových"],
+        },
+    )
+    assert result["status"] == "updated"
+    meta = rag_storage.read_meta(doc_id)
+    assert meta is not None
+    assert meta.extra.get("aliases") == [
+        "Mahlerova vila",
+        "Vila bratrů Mahlerových",
+    ]
+    catalog = rag_storage.list_documents()
+    entry = next(item for item in catalog if item["doc_id"] == doc_id)
+    assert entry["title"] == "Vila bratří Mahlerů"
+    assert entry["aliases"] == ["Mahlerova vila", "Vila bratrů Mahlerových"]
+
+
 def test_patch_document_rejects_invalid_fields(
     rag_storage: RagStorage,
     qdrant_client: QdrantClient,

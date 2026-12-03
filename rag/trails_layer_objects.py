@@ -480,8 +480,25 @@ def object_fingerprint(body: Mapping[str, Any]) -> str:
         "geo_precision": body.get("geo_precision"),
         "images": body.get("images"),
     }
+    aliases = body.get("aliases")
+    if isinstance(aliases, list) and aliases:
+        payload["aliases"] = aliases
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _document_aliases(meta: DocumentMeta) -> list[str]:
+    """Return non-empty document aliases from extra (default ``[]``)."""
+    extra = meta.extra if isinstance(meta.extra, dict) else {}
+    raw = extra.get("aliases")
+    items: list[str] = []
+    if isinstance(raw, str) and raw.strip():
+        items.append(raw.strip())
+    elif isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, str) and item.strip() and item.strip() not in items:
+                items.append(item.strip())
+    return items
 
 
 def _upsert_body(
@@ -514,6 +531,9 @@ def _upsert_body(
     }
     if images:
         body["images"] = [dict(item) for item in images]
+    aliases = _document_aliases(meta)
+    if aliases:
+        body["aliases"] = aliases
     return body
 
 

@@ -288,3 +288,90 @@ def test_list_documents_since_via_mcp(client: TestClient) -> None:
         call_id=6,
     )
     assert bad.startswith("Error list_documents:")
+
+
+def test_search_domain_knowledge_excludes_figures_before_topk(
+    client: TestClient,
+    fake_embed: Callable[[str], list[float]],
+) -> None:
+    """``include_figures=false`` must not return empty when figures fill similarity."""
+    from qdrant_client.models import PointStruct
+
+    from rag.config import COLLECTION_NAME
+    from rag.ingest import stable_point_id
+    from rag.vectorstore import build_named_vector
+
+    upload = client.post(
+        "/upload",
+        files={
+            "file": (
+                "villa.txt",
+                b"Vila bratru Mahleru building text for catalogue search.",
+                "text/plain",
+            )
+        },
+    )
+    assert upload.status_code == 200
+    doc_id = upload.json()["doc_id"]
+    query = "Mahlerova vila"
+    query_vector = fake_embed(query)
+    orthogonal = [0.0] * (len(query_vector) - 1) + [1.0]
+    qdrant = client.app.state.qdrant
+    chunk_id = stable_point_id(doc_id, 0)
+    qdrant.upsert(
+        collection_name=COLLECTION_NAME,
+        points=[
+            PointStruct(
+                id=chunk_id,
+                vector=build_named_vector(text_vector=orthogonal),
+                payload={
+                    "doc_id": doc_id,
+                    "text": "Vila bratru Mahleru building text for catalogue search.",
+                    "source_type": "pdf_chunk",
+                    "parent_document": "villa.txt",
+                },
+            )
+        ],
+        wait=True,
+    )
+    figure_points = []
+    for index in range(6):
+        figure_points.append(
+            PointStruct(
+                id=f"cccccccc-cccc-4ccc-8ccc-cccccccccc{index:02d}",
+                vector=build_named_vector(text_vector=query_vector),
+                payload={
+                    "doc_id": doc_id,
+                    "text": f"unrelated figure clip {index}",
+                    "content_summary": f"unrelated figure clip {index}",
+                    "source_type": "pdf_figure",
+                    "parent_document": "villa.txt",
+                    "verification_status": "unverified",
+                },
+            )
+        )
+    qdrant.upsert(
+        collection_name="client_domain_knowledge",
+        points=figure_points,
+        wait=True,
+    )
+
+    _initialize(client)
+    with_figures = _call_tool(
+        client,
+        "search_domain_knowledge",
+        {"query": query, "limit": 3, "include_figures": True},
+        call_id=2,
+    )
+    assert "unrelated figure clip" in with_figures
+
+    without_figures = _call_tool(
+        client,
+        "search_domain_knowledge",
+        {"query": query, "limit": 3, "include_figures": False},
+        call_id=3,
+    )
+    assert "Error executing RAG search" not in without_figures
+    assert "unrelated figure clip" not in without_figures
+    assert "No relevant facts found." not in without_figures
+    assert "Mahleru" in without_figures or "villa" in without_figures.lower()
