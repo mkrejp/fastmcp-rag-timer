@@ -11,11 +11,7 @@ from fastapi.testclient import TestClient
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 
 from rag.document_delete import DocumentNotFoundError
-from rag.document_patch import (
-    DocumentPatchError,
-    patch_document,
-    validate_extra_patch,
-)
+from rag.document_patch import DocumentPatchError, patch_document, validate_extra_patch
 from rag.ingest import ingest_bytes, stable_point_id
 from rag.storage import RagStorage
 from rag.verification_meta import MAX_ALIAS_LEN, MAX_ALIASES
