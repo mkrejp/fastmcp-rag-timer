@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -45,6 +45,26 @@ def _czech_spans() -> tuple[list[dict[str, object]], list[str], str]:
     caption = "Obr. 12. Vila v Praze na Vinohradech."
     text = "Secesní vila stojí na Vinohradech nedaleko náměstí."
     return ([{"kind": "same_page", "score": 1.0}], [text], caption)
+
+
+def _mock_openrouter_json(mocker: MockerFixture, body: dict[str, Any]) -> Any:
+    """Patch OpenRouter POST to return a successful chat JSON body."""
+    response = mocker.Mock()
+    response.status_code = 200
+    response.json.return_value = {
+        "choices": [{"message": {"content": json.dumps(body)}}]
+    }
+    return mocker.patch("rag.openrouter.requests.post", return_value=response)
+
+
+def _enable_openrouter(
+    monkeypatch: MonkeyPatch, *, provider: str | None = None
+) -> None:
+    """Turn on OpenRouter figure summaries for a test."""
+    monkeypatch.setenv("FIGURE_SUMMARY_LLM", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-project-key")
+    if provider is not None:
+        monkeypatch.setenv("FIGURE_SUMMARY_LLM_PROVIDER", provider)
 
 
 def test_resolve_figure_summary_llm_accepts_openrouter(
@@ -89,20 +109,15 @@ def test_build_figure_summary_openrouter_posts_ragloader_schema(
     monkeypatch: MonkeyPatch, mocker: MockerFixture
 ) -> None:
     """OpenRouter mode posts chat with provider pin and RAGloader JSON schema."""
-    monkeypatch.setenv("FIGURE_SUMMARY_LLM", "openrouter")
-    monkeypatch.setenv("FIGURE_SUMMARY_LLM_PROVIDER", "novita")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "or-project-key")
+    _enable_openrouter(monkeypatch, provider="novita")
     refs, spans = _castle_spans()
-    payload = {
-        "caption": "Sandstone castle on the hill above the river.",
-        "sentences": [{"text": spans[0], "ref": 0}],
-    }
-    response = mocker.Mock()
-    response.status_code = 200
-    response.json.return_value = {
-        "choices": [{"message": {"content": json.dumps(payload)}}]
-    }
-    mocked_post = mocker.patch("rag.openrouter.requests.post", return_value=response)
+    mocked_post = _mock_openrouter_json(
+        mocker,
+        {
+            "caption": "Sandstone castle on the hill above the river.",
+            "sentences": [{"text": spans[0], "ref": 0}],
+        },
+    )
 
     summary, sentences, method, model = build_figure_summary(
         caption=None,
@@ -135,19 +150,15 @@ def test_build_figure_summary_openrouter_czech_prompt(
     monkeypatch: MonkeyPatch, mocker: MockerFixture
 ) -> None:
     """Czech sources ask the model to prefer Czech captions."""
-    monkeypatch.setenv("FIGURE_SUMMARY_LLM", "openrouter")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "or-project-key")
+    _enable_openrouter(monkeypatch)
     refs, spans, caption = _czech_spans()
-    payload = {
-        "caption": "Secesní vila na Vinohradech v Praze.",
-        "sentences": [{"text": spans[0], "ref": 0}],
-    }
-    response = mocker.Mock()
-    response.status_code = 200
-    response.json.return_value = {
-        "choices": [{"message": {"content": json.dumps(payload)}}]
-    }
-    mocked_post = mocker.patch("rag.openrouter.requests.post", return_value=response)
+    mocked_post = _mock_openrouter_json(
+        mocker,
+        {
+            "caption": "Secesní vila na Vinohradech v Praze.",
+            "sentences": [{"text": spans[0], "ref": 0}],
+        },
+    )
 
     summary, _sentences, method, _model = build_figure_summary(
         caption=caption,
@@ -192,19 +203,15 @@ def test_build_figure_summary_cache_skips_budget(
     monkeypatch: MonkeyPatch, mocker: MockerFixture, tmp_path: Path
 ) -> None:
     """Cache hits return LLM summary without a second HTTP call or budget burn."""
-    monkeypatch.setenv("FIGURE_SUMMARY_LLM", "openrouter")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "or-project-key")
+    _enable_openrouter(monkeypatch)
     refs, spans = _castle_spans()
-    payload = {
-        "caption": "Sandstone castle on the hill above the river.",
-        "sentences": [{"text": spans[0], "ref": 0}],
-    }
-    response = mocker.Mock()
-    response.status_code = 200
-    response.json.return_value = {
-        "choices": [{"message": {"content": json.dumps(payload)}}]
-    }
-    mocked_post = mocker.patch("rag.openrouter.requests.post", return_value=response)
+    mocked_post = _mock_openrouter_json(
+        mocker,
+        {
+            "caption": "Sandstone castle on the hill above the river.",
+            "sentences": [{"text": spans[0], "ref": 0}],
+        },
+    )
     budget = FigureLlmBudget()
     budget.remaining = 2
 
@@ -244,19 +251,15 @@ def test_build_figure_summary_rejects_ungrounded_caption(
     monkeypatch: MonkeyPatch, mocker: MockerFixture
 ) -> None:
     """Hallucinated captions fall back to extractive when nothing grounds."""
-    monkeypatch.setenv("FIGURE_SUMMARY_LLM", "openrouter")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "or-project-key")
+    _enable_openrouter(monkeypatch)
     refs, spans = _castle_spans()
-    payload = {
-        "caption": "A glass skyscraper in Tokyo at night.",
-        "sentences": [],
-    }
-    response = mocker.Mock()
-    response.status_code = 200
-    response.json.return_value = {
-        "choices": [{"message": {"content": json.dumps(payload)}}]
-    }
-    mocker.patch("rag.openrouter.requests.post", return_value=response)
+    _mock_openrouter_json(
+        mocker,
+        {
+            "caption": "A glass skyscraper in Tokyo at night.",
+            "sentences": [],
+        },
+    )
 
     summary, _sentences, method, model = build_figure_summary(
         caption=None,

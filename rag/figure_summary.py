@@ -164,10 +164,14 @@ def _input_hash(
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def _prefer_czech(caption: str | None, ocr_text: str | None, spans: Sequence[str]) -> bool:
+def _prefer_czech(
+    caption: str | None, ocr_text: str | None, spans: Sequence[str]
+) -> bool:
     """Heuristic: prefer Czech captions when source text looks Czech."""
     sample = " ".join(
-        part for part in ((caption or ""), (ocr_text or ""), " ".join(spans[:3])) if part
+        part
+        for part in ((caption or ""), (ocr_text or ""), " ".join(spans[:3]))
+        if part
     ).lower()
     if not sample:
         return True
@@ -256,7 +260,10 @@ def _figure_llm_messages(
     """Build the RAGloader figure-summary chat payload."""
     prefer_czech = _prefer_czech(caption, ocr_text, span_texts)
     return [
-        {"role": "system", "content": _ragloader_system_prompt(prefer_czech=prefer_czech)},
+        {
+            "role": "system",
+            "content": _ragloader_system_prompt(prefer_czech=prefer_czech),
+        },
         {
             "role": "user",
             "content": _format_source_block(
@@ -324,21 +331,19 @@ def _parse_llm_payload(
     corpus = " ".join(str(span) for span in spans if span)
 
     if isinstance(parsed, list):
-        sentences = _grounded_sentences(
-            parsed, spans, related_text_refs=related_text_refs
-        )
-        if not sentences:
+        legacy = _grounded_sentences(parsed, spans, related_text_refs=related_text_refs)
+        if not legacy:
             return None
-        return None, sentences
+        return None, legacy
 
     if not isinstance(parsed, dict):
         return None
 
     caption_raw = str(parsed.get("caption") or "").strip() or None
     raw_sentences = parsed.get("sentences")
-    sentences: list[dict[str, Any]] = []
+    grounded: list[dict[str, Any]] = []
     if isinstance(raw_sentences, list):
-        sentences = _grounded_sentences(
+        grounded = _grounded_sentences(
             raw_sentences, spans, related_text_refs=related_text_refs
         )
 
@@ -346,9 +351,9 @@ def _parse_llm_payload(
         if corpus and _token_overlap(caption_raw, corpus) < _CAPTION_GROUNDING_MIN:
             caption_raw = None
 
-    if not caption_raw and not sentences:
+    if not caption_raw and not grounded:
         return None
-    return caption_raw, sentences
+    return caption_raw, grounded
 
 
 def _compose_summary(
@@ -373,14 +378,48 @@ def _compose_summary(
     return summary
 
 
-def _llm_summary_novita(
+def _resolve_openrouter_figure_model() -> str:
+    """Return the OpenRouter catalog ID for figure LLM summaries."""
+    return (
+        resolve_figure_summary_llm_model()
+        or os.getenv("OPENROUTER_MODEL", "").strip()
+        or OPENROUTER_FIGURE_MODEL
+    )
+
+
+def _llm_summary_via_backend(
+    backend: str,
     *,
     caption: str | None,
     ocr_text: str | None,
-    spans: Sequence[str],
+    span_texts: Sequence[str],
     related_text_refs: Sequence[Mapping[str, Any]],
 ) -> tuple[str | None, list[dict[str, Any]], str] | None:
-    """Call Novita chat for RAGloader figure caption JSON."""
+    """Call Novita or OpenRouter for RAGloader figure caption JSON."""
+    messages = _figure_llm_messages(
+        caption=caption,
+        ocr_text=ocr_text,
+        related_text_refs=related_text_refs,
+        span_texts=span_texts,
+    )
+    if backend == "openrouter":
+        model = _resolve_openrouter_figure_model()
+        content = openrouter_chat_completion(
+            messages,
+            model=model,
+            provider_only=resolve_figure_summary_llm_provider(),
+            temperature=0.2,
+            max_tokens=_OPENROUTER_MAX_TOKENS,
+        )
+        if not content:
+            return None
+        parsed = _parse_llm_payload(
+            content, span_texts, related_text_refs=related_text_refs
+        )
+        if parsed is None:
+            return None
+        return parsed[0], parsed[1], model
+
     api_key = os.getenv("NOVITA_API_KEY", "").strip()
     if not api_key:
         return None
@@ -391,28 +430,22 @@ def _llm_summary_novita(
     )
     import requests
 
-    payload = {
-        "model": model,
-        "messages": _figure_llm_messages(
-            caption=caption,
-            ocr_text=ocr_text,
-            related_text_refs=related_text_refs,
-            span_texts=spans,
-        ),
-        "temperature": 0.2,
-        "max_tokens": _OPENROUTER_MAX_TOKENS,
-    }
     try:
         response = requests.post(
             "https://api.novita.ai/openai/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
-            json=payload,
+            json={
+                "model": model,
+                "messages": messages,
+                "temperature": 0.2,
+                "max_tokens": _OPENROUTER_MAX_TOKENS,
+            },
             timeout=60,
         )
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]
         parsed = _parse_llm_payload(
-            str(content or ""), spans, related_text_refs=related_text_refs
+            str(content or ""), span_texts, related_text_refs=related_text_refs
         )
         if parsed is None:
             return None
@@ -420,45 +453,6 @@ def _llm_summary_novita(
     except Exception as exc:  # noqa: BLE001
         logger.warning("Figure LLM summary failed: %s", exc)
         return None
-
-
-def _resolve_openrouter_figure_model() -> str:
-    """Return the OpenRouter catalog ID for figure LLM summaries."""
-    return (
-        resolve_figure_summary_llm_model()
-        or os.getenv("OPENROUTER_MODEL", "").strip()
-        or OPENROUTER_FIGURE_MODEL
-    )
-
-
-def _llm_summary_openrouter(
-    *,
-    caption: str | None,
-    ocr_text: str | None,
-    spans: Sequence[str],
-    related_text_refs: Sequence[Mapping[str, Any]],
-) -> tuple[str | None, list[dict[str, Any]], str] | None:
-    """Call OpenRouter (Novita/NVIDIA BYOK) for RAGloader figure captions."""
-    model = _resolve_openrouter_figure_model()
-    provider = resolve_figure_summary_llm_provider()
-    content = openrouter_chat_completion(
-        _figure_llm_messages(
-            caption=caption,
-            ocr_text=ocr_text,
-            related_text_refs=related_text_refs,
-            span_texts=spans,
-        ),
-        model=model,
-        provider_only=provider,
-        temperature=0.2,
-        max_tokens=_OPENROUTER_MAX_TOKENS,
-    )
-    if not content:
-        return None
-    parsed = _parse_llm_payload(content, spans, related_text_refs=related_text_refs)
-    if parsed is None:
-        return None
-    return parsed[0], parsed[1], model
 
 
 class FigureLlmBudget:
@@ -506,8 +500,7 @@ def build_figure_summary(
         provider = resolve_figure_summary_llm_provider()
     else:
         model_hint = (
-            resolve_figure_summary_llm_model()
-            or "meta-llama/Meta-Llama-3-8B-Instruct"
+            resolve_figure_summary_llm_model() or "meta-llama/Meta-Llama-3-8B-Instruct"
         )
         provider = "novita"
 
@@ -533,21 +526,13 @@ def build_figure_summary(
     if not llm_budget.consume():
         return extractive_summary, extractive_sentences, "extractive", None
 
-    llm_result: tuple[str | None, list[dict[str, Any]], str] | None
-    if mode == "openrouter":
-        llm_result = _llm_summary_openrouter(
-            caption=caption,
-            ocr_text=ocr_text,
-            spans=span_texts,
-            related_text_refs=related_text_refs,
-        )
-    else:
-        llm_result = _llm_summary_novita(
-            caption=caption,
-            ocr_text=ocr_text,
-            spans=span_texts,
-            related_text_refs=related_text_refs,
-        )
+    llm_result = _llm_summary_via_backend(
+        mode,
+        caption=caption,
+        ocr_text=ocr_text,
+        span_texts=span_texts,
+        related_text_refs=related_text_refs,
+    )
     if llm_result is None:
         return extractive_summary, extractive_sentences, "extractive", None
 
