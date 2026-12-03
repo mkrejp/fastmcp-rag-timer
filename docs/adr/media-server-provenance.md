@@ -51,7 +51,15 @@ Every document used (books, magazines, scans, texts, images) carries provenance 
 
 ### 2.2 Hosting vs link-only
 
-**2026-12-03 policy (Marek):** copyrighted texts, images, and other materials **may** be used when **copyright and source are always stated**. **Texts:** short snippets only (`quote` in RAG, not full reproduction). **Images:** every hosted binary requires non-empty `attribution_text`, rights holder (`author` when known), `source_url`, and `license_id` (including `Copyright` when that is the accurate label). **Missing attribution or `source_url` stays fail-closed** (`license_status=restricted`; link-only). **`Permission` without `permission_evidence_url` stays non-hostable.**
+**2026-12-03 policy (Marek):** copyrighted texts, images, and other materials **may** be used when **copyright and source are always stated**.
+
+**Texts:** short snippets only (`quote` in RAG, not full reproduction).
+
+**Images:** every hosted binary requires non-empty `attribution_text`, rights holder (`author` when known), `source_url`, and `license_id` (including `Copyright` when that is the accurate label).
+
+**Missing attribution or `source_url` stays fail-closed** (`license_status=restricted`; link-only).
+
+**`Permission` without `permission_evidence_url` stays non-hostable.**
 
 | Host binaries (original + thumb + large) | Do **not** host binaries (`license_status=restricted`; link `source_url` only) |
 | --- | --- |
@@ -65,9 +73,13 @@ Every document used (books, magazines, scans, texts, images) carries provenance 
 
 **Takedown:** set `license_status=takedown`, hide all sizes, **archive, never delete**, append an audit log row. Same for `quarantine`.
 
-**API rule (approved):** every image JSON includes `attribution_text`. Binary responses for `quarantine` / `takedown` / `restricted`, or for assets that fail the attribution block above, are refused (404 to anonymous clients; 403 to operators who are not in the takedown-audit role). Metadata may still describe why. **`license_id=Copyright` or `Unknown` does not by itself forbid hosting** when attribution is complete.
+**API rule (approved):** every image JSON includes `attribution_text`. Binary responses for `quarantine` / `takedown` / `restricted`, or for assets that fail the attribution block above, are refused (404 to anonymous clients; 403 to operators who are not in the takedown-audit role). Metadata may still describe why.
 
-**Implementation gap (rag-timer today):** `rag/image_visibility.py` `image_binary_serving_allowed()` still treats `license_id` in `{Copyright, Unknown}` as non-hostable and `GET /images/{doc_id}/{image_id}` returns **403** regardless of attribution ([#90](https://github.com/mkrejp/fastmcp-rag-timer/pull/90) left that gate unchanged). Align code with §2.2 in a follow-up; until then, operator docs describe the **approved** rule above, not the binary 403 behaviour.
+**`license_id=Copyright` or `Unknown` does not by itself forbid hosting** when attribution is complete.
+
+**Implementation gap (rag-timer today):** `rag/image_visibility.py` `image_binary_serving_allowed()` still treats `license_id` in `{Copyright, Unknown}` as non-hostable and `GET /images/{doc_id}/{image_id}` returns **403** regardless of attribution ([#90](https://github.com/mkrejp/fastmcp-rag-timer/pull/90) left that gate unchanged).
+
+Align code with §2.2 in a follow-up; until then, operator docs describe the **approved** rule above, not the binary 403 behaviour.
 
 ### 2.3 Status namespaces (must not clash)
 
