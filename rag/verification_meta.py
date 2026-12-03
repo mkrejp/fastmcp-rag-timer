@@ -410,6 +410,11 @@ def _normalize_aliases(value: object, *, path: str = CATALOG_ALIAS_KEY) -> list[
     return out
 
 
+def normalize_aliases(value: object, *, path: str = CATALOG_ALIAS_KEY) -> list[str]:
+    """Return a capped list of non-empty alias strings (default ``[]``)."""
+    return _normalize_aliases(value, path=path)
+
+
 def _normalize_quote(
     value: object,
     *,

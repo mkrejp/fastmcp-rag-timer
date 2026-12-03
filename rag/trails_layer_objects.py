@@ -39,7 +39,7 @@ from rag.trails_commons_images import (
     has_licensed_commons_image,
     is_brno_layer_object_candidate,
 )
-from rag.verification_meta import HIDDEN_DOC_STATUSES
+from rag.verification_meta import HIDDEN_DOC_STATUSES, MAX_ALIAS_LEN, MAX_ALIASES
 
 logger = get_logger("rag.trails_layer_objects")
 
@@ -488,16 +488,33 @@ def object_fingerprint(body: Mapping[str, Any]) -> str:
 
 
 def _document_aliases(meta: DocumentMeta) -> list[str]:
-    """Return non-empty document aliases from extra (default ``[]``)."""
+    """Return Trails-capped aliases from extra (default ``[]``).
+
+    Silently drops non-strings and blanks, trims, de-duplicates, truncates
+    each item to ``MAX_ALIAS_LEN`` characters, and keeps at most
+    ``MAX_ALIASES`` entries so an oversized stored list cannot 422 Trails.
+    """
     extra = meta.extra if isinstance(meta.extra, dict) else {}
     raw = extra.get("aliases")
-    items: list[str] = []
-    if isinstance(raw, str) and raw.strip():
-        items.append(raw.strip())
+    if isinstance(raw, str):
+        raw_items: Sequence[object] = [raw]
     elif isinstance(raw, (list, tuple)):
-        for item in raw:
-            if isinstance(item, str) and item.strip() and item.strip() not in items:
-                items.append(item.strip())
+        raw_items = raw
+    else:
+        return []
+    items: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > MAX_ALIAS_LEN:
+            text = text[:MAX_ALIAS_LEN]
+        if text not in items:
+            items.append(text)
+        if len(items) >= MAX_ALIASES:
+            break
     return items
 
 

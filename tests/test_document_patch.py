@@ -11,9 +11,14 @@ from fastapi.testclient import TestClient
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 
 from rag.document_delete import DocumentNotFoundError
-from rag.document_patch import DocumentPatchError, patch_document
+from rag.document_patch import (
+    DocumentPatchError,
+    patch_document,
+    validate_extra_patch,
+)
 from rag.ingest import ingest_bytes, stable_point_id
 from rag.storage import RagStorage
+from rag.verification_meta import MAX_ALIAS_LEN, MAX_ALIASES
 from tests.conftest import AUTH_HEADERS, patched_embeddings
 
 if TYPE_CHECKING:
@@ -192,6 +197,35 @@ def test_patch_document_extra_aliases(
     entry = next(item for item in catalog if item["doc_id"] == doc_id)
     assert entry["title"] == "Vila bratří Mahlerů"
     assert entry["aliases"] == ["Mahlerova vila", "Vila bratrů Mahlerových"]
+
+
+def test_validate_extra_patch_rejects_invalid_aliases() -> None:
+    """extra.aliases must be a list of strings within the Trails 20×200 cap."""
+    with pytest.raises(DocumentPatchError, match="list of strings"):
+        validate_extra_patch({"aliases": {"name": "Mahlerova vila"}})
+    with pytest.raises(DocumentPatchError, match="must be a string"):
+        validate_extra_patch({"aliases": [1, "Mahlerova vila"]})
+    too_many = [f"alias-{index}" for index in range(MAX_ALIASES + 1)]
+    with pytest.raises(DocumentPatchError, match="at most 20"):
+        validate_extra_patch({"aliases": too_many})
+    with pytest.raises(DocumentPatchError, match="at most 200"):
+        validate_extra_patch({"aliases": ["x" * (MAX_ALIAS_LEN + 1)]})
+
+
+def test_validate_extra_patch_normalizes_aliases() -> None:
+    """Valid extra.aliases are trimmed and de-duplicated like /metadata."""
+    cleaned = validate_extra_patch(
+        {
+            "aliases": [
+                "  Mahlerova vila  ",
+                "Mahlerova vila",
+                " ",
+                "Vila bratří Mahlerů",
+            ]
+        }
+    )
+    assert cleaned["aliases"] == ["Mahlerova vila", "Vila bratří Mahlerů"]
+    assert validate_extra_patch({"aliases": None})["aliases"] is None
 
 
 def test_patch_document_rejects_invalid_fields(
