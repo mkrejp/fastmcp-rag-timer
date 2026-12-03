@@ -118,7 +118,7 @@ def test_patch_figures_metadata_sync_push_and_dry_run(
     storage: RagStorage = client.app.state.storage
     doc_id, image_id = _ingest_fixture_pdf(client)
     catalog_before, content_before = _fingerprints(storage, doc_id)
-    body = {
+    body: dict[str, Any] = {
         "figures": [
             {
                 "image_id": image_id,

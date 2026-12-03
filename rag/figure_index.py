@@ -22,10 +22,7 @@ from rag.payloads import (
 from rag.pdf_figures import BuiltFigure, iterate_figure_records
 from rag.pdf_io import PdfSource
 from rag.provenance_meta import inherit_provenance_for_extracted
-from rag.publish.diff import (
-    FIGURES_CONTENT_FINGERPRINT_KEY,
-    canonical_json_digest,
-)
+from rag.publish.diff import FIGURES_CONTENT_FINGERPRINT_KEY, canonical_json_digest
 from rag.qdrant_backend import upsert_points_batched
 from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import DocumentMeta, RagStorage

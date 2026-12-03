@@ -18,10 +18,7 @@ from rag.image_visibility import (
 )
 from rag.logging_setup import get_logger
 from rag.provenance_meta import PROVENANCE_KEYS, normalize_provenance_metadata
-from rag.publish.diff import (
-    FIGURES_METADATA_FINGERPRINT_KEY,
-    canonical_json_digest,
-)
+from rag.publish.diff import FIGURES_METADATA_FINGERPRINT_KEY, canonical_json_digest
 from rag.storage import DocumentMeta, ImageMeta, RagStorage
 from rag.verification_meta import DocumentMetadataError
 
