@@ -243,7 +243,7 @@ From `rag/routes.py`, `rag/app.py`, `rag/google_oauth.py`, and `rag/admin_routes
 | `POST` | `/documents/{doc_id}/versions/{n}/restore` | same as `/upload` | Restore version `n` via the same safe replace path (archives current first). Required `reason`. `200` / `400` / `404`; `401`/`503` |
 | `PATCH` | `/documents/{doc_id}` | same as `/upload` | In-place metadata edit (`filename`, `extra`). Catalog + Qdrant `set_payload` only. `200` updated; `400`/`404`; `401`/`503` |
 | `PATCH` | `/documents/{doc_id}/metadata` | same as `/upload` | Verification fields (`set_payload` / JSON `null` delete). Lifecycle field is `doc_status` (catalog ingest `status` stays `ready`). Link fields are **400**. `doc_status` null/`active` while linked is **400**. `200` includes `updated_fields`, `deleted_fields`, `truncated`; `400`/`404`; `401`/`503` |
-| `PATCH` | `/documents/{doc_id}/figures/metadata` | same as `/upload` | Bulk per-figure provenance (`source_url`, `license_id`, `attribution_text`, `license_status`, `media_asset_id`, `caption`) via `set_payload`. Match by `image_id`; optional 0-based `page`/`page_number`, `figure_id`, `crop_index`. Unknown ids are `not_found` items (batch continues). No re-embed. `200` / `400` / `404`; `401`/`503` |
+| `PATCH` | `/documents/{doc_id}/figures/metadata` | same as `/upload` | Bulk per-figure provenance via `set_payload`. Match by `image_id`; optional page / `figure_id` / `crop_index`. Unknown IDs are `not_found`. No re-embed. `200` / `400` / `404`; `401`/`503` |
 | `POST` | `/documents/{doc_id}/supersede` | same as `/upload` | Atomic both-sides link: old `superseded_by` + `doc_status=superseded`, new `supersedes` list. Optional `correction_note` (truncated at 500). Cycles/self/overwrite/hidden replacement **400**; missing new ID **404**. Second-write failure rolls back the first. No re-embed |
 | `POST` | `/documents/{doc_id}/unsupersede` | same as `/upload` | Atomic unlink: clear old `superseded_by` and remove old from new `supersedes`. Deletes `doc_status` only when it is `superseded` (keeps `retracted`). Leaves `correction_note` and verification. Idempotent |
 | `DELETE` | `/documents/{doc_id}` | same as `/upload` | Remove files (including `images/` and `versions/{doc_id}/`), catalog row, and Qdrant points. `200` `{"status":"deleted","doc_id","filename","chunks_removed"}`; `409` `{message, linked_ids}` if supersession links remain; `404` if missing; `401`/`503` if unauthorized |
@@ -366,7 +366,7 @@ Tool behavior:
 - `update_figure_metadata`: calls `patch_figures_metadata`; matches by `image_id` (optional
   0-based `page` / `page_number`, `figure_id`, `crop_index`). Allowed fields:
   `source_url`, `license_id`, `attribution_text`, `license_status`, `media_asset_id`,
-  `caption`. Unknown ids are `not_found` items; missing documents return an error string.
+  `caption`. Unknown IDs are `not_found` items; missing documents return an error string.
   No re-embed.
 - `supersede_document` / `unsupersede_document`: atomic both-sides link / unlink with rollback if
   the second write fails; replacement must not be superseded/retracted; unsupersede keeps

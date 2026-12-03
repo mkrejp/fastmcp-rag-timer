@@ -261,15 +261,17 @@ def test_openapi_documents_figures_metadata_patch_route(client: TestClient) -> N
     spec = client.get("/openapi.json")
     assert spec.status_code == 200
     payload = spec.json()
-    patch_op = payload["paths"]["/documents/{doc_id}/figures/metadata"]["patch"]
-    schema = patch_op["responses"]["200"]["content"]["application/json"]["schema"]
-    ref = schema.get("$ref", "")
-    if not ref:
-        ref = schema.get("anyOf", [{}])[0].get("$ref", "")
-    assert ref.endswith("PatchFiguresMetadataResponse")
-    assert "PatchFiguresMetadataRequest" in payload["components"]["schemas"]
-    request_schema = payload["components"]["schemas"]["PatchFiguresMetadataRequest"]
-    assert request_schema.get("additionalProperties") is False
+    operation = payload["paths"]["/documents/{doc_id}/figures/metadata"]["patch"]
+    components = payload["components"]["schemas"]
+    body = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    model = (body.get("$ref") or body.get("anyOf", [{}])[0].get("$ref", "")).rsplit(
+        "/", 1
+    )[-1]
+    assert model == "PatchFiguresMetadataResponse"
+    assert "PatchFiguresMetadataRequest" in components
+    assert (
+        components["PatchFiguresMetadataRequest"].get("additionalProperties") is False
+    )
 
 
 def test_openapi_documents_metadata_patch_route(client: TestClient) -> None:

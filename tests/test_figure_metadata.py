@@ -42,11 +42,9 @@ def client(
             yield test_client
 
 
-def _scroll_image(
-    client: TestClient, doc_id: str, image_id: str
-) -> list[dict[str, Any]]:
-    """Return Qdrant payloads for one document image/figure."""
-    points, _offset = client.app.state.qdrant.scroll(
+def _scroll_points(qdrant: Any, doc_id: str, image_id: str) -> list[Any]:
+    """Return Qdrant records for one document image/figure."""
+    points, _offset = qdrant.scroll(
         collection_name=COLLECTION,
         scroll_filter=Filter(
             must=[
@@ -59,6 +57,20 @@ def _scroll_image(
         with_vectors=True,
     )
     return list(points)
+
+
+def _scroll_image(client: TestClient, doc_id: str, image_id: str) -> list[Any]:
+    """Return Qdrant records for one document image/figure via the app client."""
+    return _scroll_points(client.app.state.qdrant, doc_id, image_id)
+
+
+def _write_catalog_source_url(rag_root: Path, doc_id: str, source_url: str) -> None:
+    """Set document-level ``source_url`` on the catalog extra block."""
+    storage = RagStorage(str(rag_root))
+    catalog = storage.read_meta(doc_id)
+    assert catalog is not None
+    catalog.extra["source_url"] = source_url
+    storage.write_meta(catalog)
 
 
 def test_bulk_figure_metadata_patch_is_idempotent(client: TestClient) -> None:
@@ -248,11 +260,9 @@ def test_search_source_url_fallback_and_page(
     )
     assert upload.status_code == 200
     doc_id = upload.json()["doc_id"]
-    storage = RagStorage(str(rag_root))
-    meta = storage.read_meta(doc_id)
-    assert meta is not None
-    meta.extra["source_url"] = "https://kramerius.example/uuid/periodical"
-    storage.write_meta(meta)
+    _write_catalog_source_url(
+        rag_root, doc_id, "https://kramerius.example/uuid/periodical"
+    )
 
     _initialize(client)
     raw = _call_tool(
@@ -313,14 +323,12 @@ def test_pdf_figure_search_gets_source_url_and_page(
         )
     assert upload.status_code == 200
     doc_id = upload.json()["doc_id"]
-    storage = RagStorage(str(rag_root))
-    meta = storage.read_meta(doc_id)
-    assert meta is not None
-    meta.extra["source_url"] = "https://kramerius.example/uuid/volume"
-    storage.write_meta(meta)
+    _write_catalog_source_url(rag_root, doc_id, "https://kramerius.example/uuid/volume")
+    catalog = RagStorage(str(rag_root)).read_meta(doc_id)
+    assert catalog is not None
 
     images_dir = rag_root / "processed" / doc_id / "images"
-    meta_ids = {item.image_id for item in meta.images}
+    meta_ids = {item.image_id for item in catalog.images}
     on_disk = [path.stem for path in images_dir.glob("*") if path.is_file()]
     figure_ids = [image_id for image_id in on_disk if image_id not in meta_ids]
     assert figure_ids
@@ -383,18 +391,7 @@ def test_ingest_bytes_figure_patch_does_not_reembed(
     meta = rag_storage.read_meta(doc_id)
     assert meta is not None
     image_id = meta.images[0].image_id
-    before = qdrant_client.scroll(
-        collection_name=COLLECTION,
-        scroll_filter=Filter(
-            must=[
-                FieldCondition(key="doc_id", match=MatchValue(value=doc_id)),
-                FieldCondition(key="image_id", match=MatchValue(value=image_id)),
-            ]
-        ),
-        limit=4,
-        with_payload=True,
-        with_vectors=True,
-    )[0]
+    before = _scroll_points(qdrant_client, doc_id, image_id)
     assert before
     vector_before = before[0].vector
     result = patch_figures_metadata(
@@ -411,18 +408,7 @@ def test_ingest_bytes_figure_patch_does_not_reembed(
         ],
     )
     assert result["updated"] == 1
-    after = qdrant_client.scroll(
-        collection_name=COLLECTION,
-        scroll_filter=Filter(
-            must=[
-                FieldCondition(key="doc_id", match=MatchValue(value=doc_id)),
-                FieldCondition(key="image_id", match=MatchValue(value=image_id)),
-            ]
-        ),
-        limit=4,
-        with_payload=True,
-        with_vectors=True,
-    )[0]
+    after = _scroll_points(qdrant_client, doc_id, image_id)
     assert after[0].vector == vector_before
     assert (after[0].payload or {}).get("source_url") == (
         "https://kramerius.example/uuid"
