@@ -59,45 +59,12 @@ def test_search_domain_knowledge_returns_hits(client: TestClient) -> None:
     )
     assert upload.status_code == 200
 
-    init = client.post(
-        "/mcp/",
-        headers=MCP_HEADERS,
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": {"name": "pytest", "version": "1"},
-            },
-        },
+    _initialize(client)
+    joined = _call_tool(
+        client,
+        "search_domain_knowledge",
+        {"query": "timer RAG", "limit": 2},
     )
-    assert init.status_code == 200
-
-    call = client.post(
-        "/mcp/",
-        headers=MCP_HEADERS,
-        json={
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "search_domain_knowledge",
-                "arguments": {"query": "timer RAG", "limit": 2},
-            },
-        },
-    )
-    assert call.status_code == 200
-    payload = _sse_or_json_payload(call)
-    assert "error" not in payload
-    result = payload["result"]
-    text_parts = [
-        block.get("text", "")
-        for block in result.get("content", [])
-        if isinstance(block, dict)
-    ]
-    joined = "\n".join(text_parts)
     assert "Error executing RAG search" not in joined
     assert "AttributeError" not in joined
     assert "has no attribute 'search'" not in joined
