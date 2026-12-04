@@ -28,6 +28,18 @@ from tests.conftest import AUTH_HEADERS, patched_embeddings
 from tests.test_mcp_search import _call_tool, _initialize
 
 
+def _prague_first_results(documents: list[Any], top: float) -> list[dict[str, Any]]:
+    """Fake rerank results that put documents mentioning Prague first."""
+    ranked = sorted(
+        enumerate(documents),
+        key=lambda item: (0 if "Prague" in str(item[1]) else 1, item[0]),
+    )
+    return [
+        {"index": index, "relevance_score": top - rank * 0.1}
+        for rank, (index, _text) in enumerate(ranked)
+    ]
+
+
 @pytest.fixture(autouse=True)
 def _scrub_live_keys(monkeypatch: MonkeyPatch) -> None:
     """Keep helper tests off live Novita / Gateway credentials."""
@@ -188,21 +200,10 @@ def test_chat_helper_reranks_best_fit(
     def _rerank_by_prague(url: str, json: dict[str, Any], **_kwargs: object) -> Mock:
         """Score documents that mention Prague higher."""
         del url
-        documents = list(json["documents"])
-        ranked = sorted(
-            enumerate(documents),
-            key=lambda item: (0 if "Prague" in str(item[1]) else 1, item[0]),
-        )
         response = Mock()
         response.raise_for_status = Mock()
-        response.json = Mock(
-            return_value={
-                "results": [
-                    {"index": index, "relevance_score": 0.99 - rank * 0.1}
-                    for rank, (index, _text) in enumerate(ranked)
-                ]
-            }
-        )
+        results = _prague_first_results(list(json["documents"]), 0.99)
+        response.json = Mock(return_value={"results": results})
         return response
 
     _ingest(client, "first.txt", b"Alpha railway volume mounts at /data.")
@@ -653,21 +654,10 @@ def _private_ok(url: str, json: dict[str, Any], **kwargs: Any) -> Mock:
     assert url == f"{PRIVATE_BASE}/rerank"
     assert "Authorization" not in kwargs["headers"]
     assert "model" not in json
-    documents = list(json["documents"])
-    ranked = sorted(
-        enumerate(documents),
-        key=lambda item: (0 if "Prague" in str(item[1]) else 1, item[0]),
-    )
     response = Mock()
     response.status_code = 200
-    response.json = Mock(
-        return_value={
-            "results": [
-                {"index": index, "relevance_score": 0.9 - rank * 0.1}
-                for rank, (index, _text) in enumerate(ranked)
-            ]
-        }
-    )
+    results = _prague_first_results(list(json["documents"]), 0.9)
+    response.json = Mock(return_value={"results": results})
     return response
 
 
