@@ -78,6 +78,18 @@ def _ingest(client: TestClient, name: str, body: bytes) -> str:
     return doc_id
 
 
+def _prague_first_results(documents: list[str], top: float) -> list[dict[str, Any]]:
+    """Rerank results that put documents mentioning Prague first."""
+    ranked = sorted(
+        enumerate(documents),
+        key=lambda item: (0 if "Prague" in str(item[1]) else 1, item[0]),
+    )
+    return [
+        {"index": index, "relevance_score": top - rank * 0.1}
+        for rank, (index, _text) in enumerate(ranked)
+    ]
+
+
 def _helper(
     client: TestClient,
     arguments: dict[str, Any],
@@ -188,20 +200,10 @@ def test_chat_helper_reranks_best_fit(
     def _rerank_by_prague(url: str, json: dict[str, Any], **_kwargs: object) -> Mock:
         """Score documents that mention Prague higher."""
         del url
-        documents = list(json["documents"])
-        ranked = sorted(
-            enumerate(documents),
-            key=lambda item: (0 if "Prague" in str(item[1]) else 1, item[0]),
-        )
         response = Mock()
         response.raise_for_status = Mock()
         response.json = Mock(
-            return_value={
-                "results": [
-                    {"index": index, "relevance_score": 0.99 - rank * 0.1}
-                    for rank, (index, _text) in enumerate(ranked)
-                ]
-            }
+            return_value={"results": _prague_first_results(json["documents"], 0.99)}
         )
         return response
 
@@ -653,20 +655,10 @@ def _private_ok(url: str, json: dict[str, Any], **kwargs: Any) -> Mock:
     assert url == f"{PRIVATE_BASE}/rerank"
     assert "Authorization" not in kwargs["headers"]
     assert "model" not in json
-    documents = list(json["documents"])
-    ranked = sorted(
-        enumerate(documents),
-        key=lambda item: (0 if "Prague" in str(item[1]) else 1, item[0]),
-    )
     response = Mock()
     response.status_code = 200
     response.json = Mock(
-        return_value={
-            "results": [
-                {"index": index, "relevance_score": 0.9 - rank * 0.1}
-                for rank, (index, _text) in enumerate(ranked)
-            ]
-        }
+        return_value={"results": _prague_first_results(json["documents"], 0.9)}
     )
     return response
 
