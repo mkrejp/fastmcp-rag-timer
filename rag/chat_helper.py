@@ -36,13 +36,8 @@ from rag.gateway_chat import (
 from rag.geo_index import document_geo_fallback
 from rag.logging_setup import get_logger
 from rag.novita_rerank import NOVITA_BILLING
-from rag.rerank_client import (
-    STATUS_EMPTY,
-    rerank,
-    rerank_status,
-    resolve_rerank_model,
-)
 from rag.provenance_meta import build_image_delivery_urls
+from rag.rerank_client import STATUS_EMPTY, rerank, rerank_status, resolve_rerank_model
 from rag.search_hits import build_knowledge_hit
 from rag.storage import RagStorage
 from rag.vectorstore import (
