@@ -28,7 +28,7 @@ Cross-host data: volumes are **not** shared live. The ingester publishes file/ca
 
 Detail: [Architecture — process roles](docs/ARCHITECTURE.md#process-roles-app_mode) · [Connectivity — which clients hit which mode](docs/CONNECTIVITY.md#clients-tokens-and-target-modes) · [Railway notes](deploy/railway/README.md).
 
-**Assumption:** Example hostnames in split-deploy docs (`art-nouveau-rag*.animarium.ai`) are targets, not necessarily live DNS yet.
+**Live hosts (Railway, custom DNS verified):** reader `art-nouveau-rag.animarium.ai` → service `fastmcp-rag-timer-00002` (project `geo-servus`); ingest `art-nouveau-rag-ingest.animarium.ai` → service `rag-timer-00001` (project `skillful-sparkle`).
 
 ## Persistent storage
 
@@ -124,7 +124,7 @@ in any backup or restore of `/data/rag`. Long-term backup **target** is Hugging 
 
 **RAG nodes (login page + `/node-info`):** When `RAG_NODES` is unset, the catalog is `rag-timer-00001`
 (`https://rag-timer-00001-production.up.railway.app`, **ZÁPIS+ČTENÍ**) and `rag-timer-00002`
-(`https://rag-artnouveau.up.railway.app`, **ČTENÍ**). This process is matched by `RAG_NODE_NAME`,
+(`https://art-nouveau-rag.animarium.ai`, **ČTENÍ**). This process is matched by `RAG_NODE_NAME`,
 `RAILWAY_SERVICE_NAME` (including `fastmcp-rag-timer-00002` → `00002`), `PUBLIC_BASE_URL`, or the
 request host. Railway-provided `RAILWAY_SERVICE_NAME`, `RAILWAY_REPLICA_REGION`, and
 `RAILWAY_ENVIRONMENT_NAME` are shown when present. Other env values are never returned. Write

@@ -4,8 +4,8 @@ One repository, two roles. Either role can run on **Railway, Coolify, or a raw V
 
 | Role | `APP_MODE` | Typical RAM | DNS (example) |
 | --- | --- | --- | --- |
-| Reader (ČTENÍ) | `reader` | ~0.5–1.5 GB (Novita query) | `art-nouveau-rag.animarium.ai` **(Assumption — not live until deployed)** |
-| Ingester (ZÁPIS) | `ingester` | ~1.5–3 GB (Novita ingest + OCR) | `art-nouveau-rag-ingest.animarium.ai` **(Assumption)** |
+| Reader (ČTENÍ) | `reader` | ~0.5–1.5 GB (Novita query) | `art-nouveau-rag.animarium.ai` (live: Railway `geo-servus` / `fastmcp-rag-timer-00002`) |
+| Ingester (ZÁPIS) | `ingester` | ~1.5–3 GB (Novita ingest + OCR) | `art-nouveau-rag-ingest.animarium.ai` (live: Railway `skillful-sparkle` / `rag-timer-00001`) |
 | Monolith | `all` (default) | as before | existing Railway hosts (`rag-timer-00001`, etc.) |
 
 Aliases: `APP_MODE` or `RAG_APP_MODE`. Shortcuts: `readonly`→reader, `ingest`→ingester.
@@ -78,8 +78,8 @@ Same images and env contract as Coolify; two Railway services, **two volumes** (
 
 | Service | Image | `APP_MODE` | Domain (when configured) | Runtime |
 | --- | --- | --- | --- | --- |
-| Reader | `Dockerfile.reader` | `reader` | `art-nouveau-rag.animarium.ai` (later) / Railway URL now | Always on |
-| Ingester | `Dockerfile.ingester` | `ingester` | `art-nouveau-rag-ingest.animarium.ai` (optional) / Railway URL | Start on demand, then stop |
+| Reader | `Dockerfile.reader` | `reader` | `art-nouveau-rag.animarium.ai` (live) | Always on |
+| Ingester | `Dockerfile.ingester` | `ingester` | `art-nouveau-rag-ingest.animarium.ai` (live) | Start on demand, then stop |
 
 Volume each: mount at `/data`, `RAG_DATA_ROOT=/data/rag`. Observed size ~**39 GB** per full copy → plan **≥ 50–60 GB** volume capacity on the reader (smallest sensible: enough for current seed + ~20% headroom; do not shrink below used bytes).
 
@@ -321,7 +321,7 @@ Trails caption GETs use the public document routes on this reader.
 
 ### Railway cutover / standby notes
 
-- Custom Hostinger DNS for `art-nouveau-rag.animarium.ai` waits until Marek moves off Railway or wants the Railway service behind that name.
+- Custom DNS for `art-nouveau-rag.animarium.ai` is live: CNAME to Railway service `fastmcp-rag-timer-00002` (project `geo-servus`). `art-nouveau-rag-ingest.animarium.ai` is a CNAME to `rag-timer-00001` (project `skillful-sparkle`).
 - Google OAuth redirect: `{PUBLIC_BASE_URL}/auth/callback`.
 - Do **not** delete volumes when stopping the ingester or the old monolith.
 - CoolifyHoster: **no Railway action required** from the Coolify side unless Marek asks.
