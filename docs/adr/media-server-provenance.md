@@ -10,7 +10,7 @@
 
 1. Introduce a **dedicated media service** as the single source of **binaries** (original + thumbnail + large) and of the **canonical provenance record**.
 2. **RAG (fastmcp-rag-timer ingester 00001 / reader 00002)** keeps text, OCR, embeddings, catalog rows, and a **copy of the same provenance fields**, plus locators (`media_asset_id`, `rag_doc_id`, `rag_image_id`, `sha256`). RAG stops being the public image origin.
-3. **TrailsAssemblage / geobjectsdb / mobile-api** keep geoobject identity as `(rag_doc_id, rag_image_id)` and add `media_asset_id` plus the shared provenance fields on `layer_object_images`. The browser never sees a RAG origin URL or a RAG token.
+3. **TrailsAssemblage / geo-servus PostGIS (formerly `geobjectsdb`) / mobile-api** keep geoobject identity as `(rag_doc_id, rag_image_id)` and add `media_asset_id` plus the shared provenance fields on `layer_object_images`. The browser never sees a RAG origin URL or a RAG token.
 4. **Every hosted image is resized at intake** into a **thumbnail** and a **large** derivative **before** the asset can leave `license_status=intake`. Clients never request “make me a thumb”. A batch job backfills the existing RAG image files.
 5. **Hugging Face and sftpgo remain backups**, not origins. **`POST /upload-media` is closed** (auth + provenance required, or the route is removed once media exists).
 6. **Web UI contract:** JSON for every published image includes `thumb_url`, `large_url`,
@@ -108,10 +108,10 @@ The operator-side map is **mostly correct** for rag-timer 00001. Corrections and
 | Repository | Role in this design | Notes |
 | --- | --- | --- |
 | `mkrejp/fastmcp-rag-timer` (this repository, ingester 00001 / reader split) | RAG ingest, disk catalog, Qdrant, `GET /images/...` | Source of today’s binaries |
-| `mkrejp/TrailsAssemblage` | PostGIS `layer_objects`, catalog HTTP, `mobile-api/` | geobjectsdb; no separate `mobile-api` GitHub repository |
+| `mkrejp/TrailsAssemblage` | PostGIS `layer_objects`, catalog HTTP, `mobile-api/` | geo-servus; no separate `mobile-api` GitHub repository |
 | `mkrejp/sftpgo-geo-servus` | SFTP daemon wrapper | Desktop backup sink, not an HTTP media origin |
 | `mkrejp/sftp-mirror-geo-server` | Nightly rclone pull from sftpgo | DR copy of yesterday’s `COMPLETE` generation |
-| `mkrejp/sbdb` | Different PostGIS sample-db | **Not** geobjectsdb; ignore for this ADR |
+| `mkrejp/sbdb` | Different PostGIS sample-db | **Not** the `geo-servus` PostGIS; ignore for this ADR |
 
 **Not in GitHub (operator box / agents only):** FotoImporter, catalog-upload-tools, RAGloader, Hugging Face backup jobs. Behaviours below for those tools are taken from `docs/AI_AGENTS.md` plus the task brief; they are **not** verifiable from git.
 
@@ -189,7 +189,7 @@ therefore has zero `license_id` / `source_url` / `attribution_text`. The brief�
 “726 docs / 1659 images” is an operator catalog count, not stored in this git
 repository; this ADR treats **~1659 existing on-disk images** as the backfill population.
 
-### 3.6 Trails / geobjectsdb / mobile-api
+### 3.6 Trails / geo-servus / mobile-api
 
 Verified in `mkrejp/TrailsAssemblage` (commit `b4dfcea` on `main` when read):
 
@@ -216,7 +216,7 @@ Verified in `mkrejp/TrailsAssemblage` (commit `b4dfcea` on `main` when read):
   (`nenahráváno v této dávce`), empty `rag_image_id`. Search used to advertise a
   RAG thumb URL for any MCP `image_id` and then 404.
 - **mobile-api:** `TrailsAssemblage/mobile-api/` on host
-  `https://api.animarium.ai`, same Railway PostGIS (**geobjectsdb**). Trails and
+  `https://api.animarium.ai`, same Railway PostGIS (**geo-servus**). Trails and
   owner-scoped `/v1/trails*` only. Docs: trail list/edit has **no catalog image
   field**; `TrailItem.thumbnail_url` is optional and **ignored until the Android
   UI uses it**. There is **no** `mkrejp/mobile-api` repository. Android UI lives
@@ -692,7 +692,7 @@ Rollback: Trails can keep Commons FilePath and RAG proxy; media is additive.
 
 **Q1. Dedup provenance conflict.** Same `sha256` uploaded twice with different `author` / `license_id`. Keep first and reject, or require explicit overwrite with audit?
 
-**Q2. Media metadata store.** JSON files on the volume (fits cold Railway, matches rag-timer `index.json`) vs SQLite on the volume vs a small table on geobjectsdb. Recommendation: **SQLite or JSON+sha256 index on the media volume** so PostGIS is not the binary catalog. Confirm.
+**Q2. Media metadata store.** JSON files on the volume (fits cold Railway, matches rag-timer `index.json`) vs SQLite on the volume vs a small table on geo-servus. Recommendation: **SQLite or JSON+sha256 index on the media volume** so PostGIS is not the binary catalog. Confirm.
 
 **Q3. Pillow vs libvips for Kramerius page scans.** Start Pillow-only?
 

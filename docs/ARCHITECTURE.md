@@ -58,7 +58,7 @@ flowchart LR
 
 **Happy path:** `rag/publish/diff_push.py` + reader `rag/publish/sync_api.py` — chunked manifest/blobs/points, then `apply_qdrant_release_with_client` on the reader's open client (no second `QdrantClient(path=)`). **DR:** stop reader, `apply.py` with `qdrant/points.jsonl`, or full `qdrant/` rsync after both processes exit. Details: [SPLIT_DEPLOY.md](./SPLIT_DEPLOY.md).
 
-**Assumption:** Split production hostnames (`art-nouveau-rag*.animarium.ai`) in deploy docs are planned targets, not necessarily routed in DNS today.
+**Live hosts (Railway, custom DNS verified):** reader `art-nouveau-rag.animarium.ai` → service `fastmcp-rag-timer-00002` (project `geo-servus`); ingest `art-nouveau-rag-ingest.animarium.ai` → service `rag-timer-00001` (project `skillful-sparkle`).
 
 ## System context
 
