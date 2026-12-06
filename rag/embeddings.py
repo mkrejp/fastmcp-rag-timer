@@ -80,8 +80,14 @@ def resolve_embedding_provider_query_unvalidated() -> EmbeddingProvider:
 
     Explicit ``EMBEDDING_PROVIDER_QUERY`` / ``SEARCH`` win. Otherwise a
     ``reader`` process defaults to Novita (no local BGE-M3 RAM). Other modes
-    fall back to ``EMBEDDING_PROVIDER``.
+    fall back to ``EMBEDDING_PROVIDER``. A rung fleet pace (``query`` lever)
+    wins over all of these, but only for a provider usable in this process.
     """
+    from rag import fleet_pace
+
+    paced = fleet_pace.query_override()
+    if paced is not None:
+        return cast(EmbeddingProvider, paced)
     for name in ("EMBEDDING_PROVIDER_QUERY", "EMBEDDING_PROVIDER_SEARCH"):
         parsed = _parse_provider_env(name)
         if parsed is not None:
