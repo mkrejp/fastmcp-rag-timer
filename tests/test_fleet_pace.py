@@ -158,11 +158,10 @@ def test_hub_errors_keep_last_good(hub: Hub) -> None:
     for broken in ("fail", "500", "garbage", "badjson"):
         hub.fail = broken == "fail"
         hub.status = 500 if broken == "500" else 200
-        hub.doc = (
-            {"nope": 1}
-            if broken == "garbage"
-            else FakeResponseBody() if broken == "badjson" else hub.doc
-        )
+        if broken == "garbage":
+            hub.doc = {"nope": 1}
+        elif broken == "badjson":
+            hub.doc = FakeResponseBody()
         assert fleet_pace.refresh() is False
         assert fleet_pace.lever_bool("rerank") is False
 

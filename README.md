@@ -161,7 +161,7 @@ refreshes the cache. A ring lands within the fleet's 5-minute budget.
 
 | Env | Role |
 | --- | --- |
-| `HUB_PACE_URL` | Full URL of acp-hub `GET /pace`. Must be https (http is allowed only for 127.0.0.1/localhost). If unset, env settings apply. |
+| `HUB_PACE_URL` | Full URL of acp-hub `GET /pace`. Must be HTTPS (http is allowed only for 127.0.0.1/localhost). If unset, env settings apply. |
 | `HUB_PACE_READ_KEY` | Hub pace read key, 32+ chars (Railway reference `${{acp-hub.HUB_PACE_READ_KEY}}`). Never commit it. |
 | `PACE_CACHE_SECONDS` | Cache TTL (default 240, clamped 30–300). |
 
