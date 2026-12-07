@@ -20,6 +20,8 @@ from contextlib import contextmanager
 from threading import BoundedSemaphore, Lock
 from typing import Any
 
+from rag import fleet_pace
+
 DEFAULT_INGEST_CONCURRENCY = 1
 DEFAULT_INGEST_WAIT_SEC = 30.0
 
@@ -58,7 +60,15 @@ def _positive_int_env(name: str, default: int) -> int:
 
 
 def resolve_ingest_concurrency() -> int:
-    """Return max overlapping ingests (``RAG_INGEST_CONCURRENCY``, default 1)."""
+    """Return max overlapping ingests.
+
+    A rung fleet pace (``ingest`` lever, 1-4) wins; otherwise
+    ``RAG_INGEST_CONCURRENCY`` (default 1). Pace ``ingest == 0`` is handled
+    by :func:`ingest_slot` (refuse), not here.
+    """
+    paced = fleet_pace.ingest_override()
+    if paced:
+        return paced
     return _positive_int_env("RAG_INGEST_CONCURRENCY", DEFAULT_INGEST_CONCURRENCY)
 
 
@@ -131,6 +141,10 @@ def ingest_slot() -> Iterator[None]:
         IngestBusyError: When ``RAG_INGEST_WAIT_SEC`` expires without a slot.
     """
     global _in_flight
+    if fleet_pace.ingest_override() == 0:
+        raise IngestBusyError(
+            "ingest paused by fleet pace", retry_after=fleet_pace.cache_seconds()
+        )
     limit = resolve_ingest_concurrency()
     wait = resolve_ingest_wait_sec()
     semaphore = _semaphore_for(limit)

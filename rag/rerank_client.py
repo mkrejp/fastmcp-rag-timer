@@ -135,6 +135,11 @@ def resolve_rerank_model() -> str:
 
 def rerank_enabled() -> bool:
     """Return whether ``CHAT_HELPER_RERANK`` allows reranking."""
+    from rag import fleet_pace
+
+    paced = fleet_pace.lever_bool("rerank")
+    if paced is not None:
+        return paced
     value = os.getenv("CHAT_HELPER_RERANK", "1").strip().lower()
     return value not in {"0", "false", "no", "off"}
 

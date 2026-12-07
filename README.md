@@ -144,6 +144,31 @@ The FastEmbed BGE-M3 ONNX download is ~2.3GB on the first FastEmbed query or Fas
 See [embedding provider](docs/embedding-provider.md).
 Keep Novita keys in runtime variables; never commit them.
 
+### Fleet pace (opt-in, `HUB_PACE_URL`)
+
+The Fleet Throttle panel rings a fleet **pace**. acp-hub stores it and serves `GET /pace` (the contract is in acp-hub
+`docs/fleet-pace.md`). When `HUB_PACE_URL` and `HUB_PACE_READ_KEY` are set, both the ingester and the reader read it
+behind a stale-while-revalidate cache (`rag/fleet_pace.py`). Callers never wait on the hub, because a daemon thread
+refreshes the cache. A ring lands within the fleet's 5-minute budget.
+
+| Lever | Overrides | Notes |
+| --- | --- | --- |
+| `ingest` | `RAG_INGEST_CONCURRENCY` | 1–4 slots. `0` refuses new ingests (`ingest paused by fleet pace`, HTTP 429 + `Retry-After`). Running ingests finish. |
+| `query` | `EMBEDDING_PROVIDER_QUERY` / `SEARCH` | Applied only if the provider is usable in this process: `fastembed` must be installed (it is not in the reader image), and `novita` needs a Novita key. Both are BGE-M3 1024-dim, so the index stays valid. |
+| `rerank` | `CHAT_HELPER_RERANK` | Daily caps still apply. |
+| `chat` | `CHAT_HELPER_CHAT` | Daily caps and the gateway key requirement still apply. |
+| `figure` | `FIGURE_SUMMARY_LLM` | `off` / `novita` / `openrouter`. |
+
+| Env | Role |
+| --- | --- |
+| `HUB_PACE_URL` | Full URL of acp-hub `GET /pace`. Must be HTTPS (http is allowed only for 127.0.0.1/localhost). If unset, env settings apply. |
+| `HUB_PACE_READ_KEY` | Hub pace read key, 32+ chars (Railway reference `${{acp-hub.HUB_PACE_READ_KEY}}`). Never commit it. |
+| `PACE_CACHE_SECONDS` | Cache TTL (default 240, clamped 30–300). |
+
+Only a pace someone actually rang (`setBy` set) overrides env. If the hub is unreachable, returns non-200 or sends a
+malformed document, the service keeps the last good pace (or env if there is none) and retries after 60 s. Pace never
+makes RAG fail. It never changes the RAGloader sole-writer rule, which stays enforced by the write-token split.
+
 ### PDF images and OCR
 
 During PDF ingest, embedded images are extracted with PyMuPDF, deduplicated by SHA-256, and stored

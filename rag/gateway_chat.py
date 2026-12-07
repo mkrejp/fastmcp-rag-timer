@@ -168,6 +168,11 @@ def chat_configured() -> bool:
 
 def chat_enabled() -> bool:
     """Return whether the helper may call Gateway chat (off by default)."""
+    from rag import fleet_pace
+
+    paced = fleet_pace.lever_bool("chat")
+    if paced is not None:
+        return paced
     value = os.getenv("CHAT_HELPER_CHAT", "0").strip().lower()
     return value in {"1", "true", "yes", "on"}
 

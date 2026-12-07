@@ -521,6 +521,11 @@ def resolve_figure_summary_llm() -> str:
     Allowed values: ``off`` (default), ``novita``, ``openrouter``. Unknown
     values fail closed to ``off``. This does not change ingest embeddings.
     """
+    from rag import fleet_pace
+
+    paced = fleet_pace.figure_override()
+    if paced is not None:
+        return paced
     raw = os.getenv("FIGURE_SUMMARY_LLM", "off").strip().lower()
     return raw if raw in ("off", "novita", "openrouter") else "off"
 
