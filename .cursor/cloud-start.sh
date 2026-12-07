@@ -8,7 +8,7 @@ if [[ ! -f /tmp/cursor/live-prove.env ]]; then
   cat > /tmp/cursor/live-prove.env <<'ENV'
 export TRAILS_LIVE_URL="${TRAILS_LIVE_URL:-https://trail.animarium.ai}"
 export RAG_READER_URL="${RAG_READER_URL:-https://art-nouveau-rag.animarium.ai}"
-export RAG_INGESTER_URL="${RAG_INGESTER_URL:-https://rag-timer-00001-production.up.railway.app}"
+export RAG_INGESTER_URL="${RAG_INGESTER_URL:-https://art-nouveau-rag-ingest.animarium.ai}"
 if [ -z "${DATABASE_URL:-}" ] && [ -n "${GEO_DB_URL:-}" ]; then
   export DATABASE_URL="$GEO_DB_URL"
 fi

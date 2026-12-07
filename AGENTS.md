@@ -8,7 +8,7 @@ This environment is for **TrailsAssemblage + RAG** developers. Prefer **live pro
 | --- | --- |
 | Trails app | `https://trail.animarium.ai` |
 | RAG reader (ČTENÍ) | `https://art-nouveau-rag.animarium.ai` |
-| RAG ingester (ZÁPIS) | `https://rag-timer-00001-production.up.railway.app` |
+| RAG ingester (ZÁPIS) | `https://art-nouveau-rag-ingest.animarium.ai` |
 
 On boot, `start` writes `/tmp/cursor/live-prove.env` and `/tmp/cursor/live-prove.status`. Source aliases with:
 
