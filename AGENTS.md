@@ -32,9 +32,9 @@ That maps `GEO_DB_URL` → `DATABASE_URL` and `NVIDIA_NIM_APU` → `NVIDIA_NIM_A
 - Mutate production data during proving without an explicit request (prefer dry-run / read-only).
 - Use the ingester URL for Trails catalogue search.
 
-Sibling repo (when checked out): `/agent/repos/TrailsAssemblage` — see its `AGENTS.md` and `docs/agent-bootstrap.md`.
+Sibling repository (when checked out): `/agent/repos/TrailsAssemblage` — see its `AGENTS.md` and `docs/agent-bootstrap.md`.
 
-## Repo docs
+## Repository docs
 
 - Architecture / connectivity: `docs/ARCHITECTURE.md`, `docs/CONNECTIVITY.md`
 - Split deploy: `docs/SPLIT_DEPLOY.md`
