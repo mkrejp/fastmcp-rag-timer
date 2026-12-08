@@ -218,6 +218,8 @@ def create_app(
     app.add_middleware(HttpReadAuthMiddleware)
     app.state.storage = storage
     app.state.chunked_uploads = chunked_uploads
+    app.state.ingest_staging = ChunkedUploadStore(root / "staging")
+    app.state.ingest_staging.cleanup_expired()
     app.state.ingest_jobs = ingest_jobs
     app.state.qdrant = qdrant
     app.state.rag_data_root = root
