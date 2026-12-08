@@ -37,7 +37,9 @@ def client(
             yield test_client
 
 
-def test_chunked_upload_happy_path_two_chunks(client: TestClient, rag_root: Path) -> None:
+def test_chunked_upload_happy_path_two_chunks(
+    client: TestClient, rag_root: Path
+) -> None:
     """Init → two chunks → complete should ingest and return doc_id."""
     payload = b"chunked upload " * 4000
     digest = _sha256(payload)
@@ -100,8 +102,12 @@ def test_chunked_upload_idempotent_chunk(client: TestClient) -> None:
     )
     upload_id = init.json()["upload_id"]
     headers = {"X-Chunk-SHA256": _sha256(payload)}
-    first = client.put(f"/upload/{upload_id}/chunks/0", content=payload, headers=headers)
-    second = client.put(f"/upload/{upload_id}/chunks/0", content=payload, headers=headers)
+    first = client.put(
+        f"/upload/{upload_id}/chunks/0", content=payload, headers=headers
+    )
+    second = client.put(
+        f"/upload/{upload_id}/chunks/0", content=payload, headers=headers
+    )
     assert first.status_code == 200
     assert second.status_code == 200
 
@@ -144,7 +150,9 @@ def test_chunked_upload_missing_chunk(client: TestClient) -> None:
         },
     )
     upload_id = init.json()["upload_id"]
-    assert client.put(f"/upload/{upload_id}/chunks/0", content=parts[0]).status_code == 200
+    assert (
+        client.put(f"/upload/{upload_id}/chunks/0", content=parts[0]).status_code == 200
+    )
     complete = client.post(f"/upload/{upload_id}/complete")
     assert complete.status_code == 400
     assert "missing" in complete.json()["detail"].lower()
@@ -223,7 +231,9 @@ def test_staging_recovers_chunk_after_restart_and_separates_ingest(
             headers = {"Authorization": f"Bearer {upload['upload_token']}"}
             chunk = data[:9]
             first_headers = {**headers, "X-Chunk-SHA256": _sha256(chunk)}
-            response = first.put(f"{base}/chunks/0", headers=first_headers, content=chunk)
+            response = first.put(
+                f"{base}/chunks/0", headers=first_headers, content=chunk
+            )
             assert response.status_code == 200, response.text
 
             # Model a process exit after the part rename and before receipt commit.
