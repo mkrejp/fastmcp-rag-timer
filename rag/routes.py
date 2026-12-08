@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
 import shutil
 import threading
 import uuid
@@ -26,8 +29,13 @@ from qdrant_client import QdrantClient
 from starlette.concurrency import run_in_threadpool
 
 from rag.accounting import accounting_source, get_global_store
-from rag.app_mode import app_mode_status
-from rag.auth import require_api_token, require_embed_access, require_read_access
+from rag.app_mode import app_mode_status, is_ingester_mode
+from rag.auth import (
+    bearer_matches,
+    require_api_token,
+    require_embed_access,
+    require_read_access,
+)
 from rag.chat_helper import helper_public_status
 from rag.chunked_upload import (
     ChunkConflictError,
@@ -35,6 +43,8 @@ from rag.chunked_upload import (
     ChunkedUploadStore,
     UploadExpiredError,
     UploadNotFoundError,
+    UploadSessionMeta,
+    expected_chunk_bytes,
 )
 from rag.config import (
     COLLECTION_NAME,
@@ -844,6 +854,174 @@ async def upload_document(
         metadata_raw=metadata,
         route="upload",
     )
+
+
+class StagingInitRequest(UploadInitRequest):
+    """Describe the final file and its shared queue item."""
+
+    queue_item_id: str = Field(..., min_length=1, max_length=128)
+
+
+class StagingIngestRequest(BaseModel):
+    """Production metadata supplied by RAGLoader at ingest time."""
+
+    source_url: str | None = Field(default=None, max_length=2048)
+    metadata: dict[str, Any] | None = None
+
+
+_staging_locks = tuple(threading.Lock() for _ in range(64))
+
+
+def _staging_key() -> str:
+    """Enable the staging API only on an explicitly configured ingester."""
+    key = os.getenv("RAG_STAGING_TOKEN", "").strip()
+    if not is_ingester_mode() or not key:
+        raise HTTPException(status_code=404, detail="Ingest staging is unavailable")
+    return key
+
+
+def _staging_capability(key: str, upload_id: str) -> str:
+    return hmac.new(
+        key.encode(), f"rag-staging:{upload_id}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def _get_staged_upload(store: ChunkedUploadStore, upload_id: str) -> UploadSessionMeta:
+    try:
+        return store.get_session(upload_id)
+    except (ChunkedUploadError, ValueError) as exc:
+        raise _chunked_upload_http_error(exc) from exc
+
+
+def _staging_view(store: ChunkedUploadStore, meta: UploadSessionMeta) -> dict[str, Any]:
+    return {
+        **store.received_summary(meta),
+        "queue_item_id": meta.queue_item_id,
+        "sha256": meta.sha256,
+        "staged": store.sealed_path(meta) is not None,
+    }
+
+
+def _require_staging_upload(request: Request, upload_id: str) -> None:
+    capability = _staging_capability(_staging_key(), upload_id)
+    if not bearer_matches(request.headers.get("authorization"), capability):
+        raise HTTPException(status_code=401, detail="Invalid upload capability")
+
+
+@router.post("/upload/staging/init")
+def staging_init(body: StagingInitRequest, request: Request) -> JSONResponse:
+    key = _staging_key()
+    if not bearer_matches(request.headers.get("authorization"), key):
+        raise HTTPException(status_code=401, detail="Invalid staging credential")
+    if not is_supported_filename(body.filename):
+        raise HTTPException(status_code=400, detail="Unsupported filename")
+    chunk_size = body.chunk_size or 8 * 1024 * 1024
+    if body.size > 10_000 * chunk_size:
+        raise HTTPException(status_code=400, detail="Choose a larger chunk size")
+    store = request.app.state.ingest_staging
+    try:
+        meta = store.create_session(
+            filename=body.filename,
+            size=body.size,
+            sha256=body.sha256,
+            content_type=body.content_type,
+            chunk_size=chunk_size,
+            queue_item_id=body.queue_item_id,
+        )
+    except ValueError as exc:
+        raise _chunked_upload_http_error(exc) from exc
+    return JSONResponse(
+        {
+            **_staging_view(store, meta),
+            "upload_token": _staging_capability(key, meta.upload_id),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/upload/staging/{upload_id}")
+def staging_status(upload_id: str, request: Request) -> dict[str, Any]:
+    _require_staging_upload(request, upload_id)
+    store = request.app.state.ingest_staging
+    with _staging_locks[hash(upload_id) % len(_staging_locks)]:
+        return _staging_view(store, _get_staged_upload(store, upload_id))
+
+
+def _persist_staging_chunk(
+    store: ChunkedUploadStore, upload_id: str, index: int, data: bytes, digest: str
+) -> dict[str, Any]:
+    with _staging_locks[hash(upload_id) % len(_staging_locks)]:
+        meta = _get_staged_upload(store, upload_id)
+        if store.sealed_path(meta) is not None:
+            raise HTTPException(status_code=409, detail="Upload is already staged")
+        try:
+            meta = store.store_chunk(upload_id, index, data, chunk_sha256=digest)
+        except (ChunkedUploadError, ValueError) as exc:
+            raise _chunked_upload_http_error(exc) from exc
+        return _staging_view(store, meta)
+
+
+@router.put("/upload/staging/{upload_id}/chunks/{index}")
+async def staging_chunk(
+    upload_id: str,
+    index: int,
+    request: Request,
+    x_chunk_sha256: str = Header(alias="X-Chunk-SHA256"),
+) -> dict[str, Any]:
+    status = await run_in_threadpool(staging_status, upload_id, request)
+    store = request.app.state.ingest_staging
+    if status["staged"]:
+        raise HTTPException(status_code=409, detail="Upload is already staged")
+    try:
+        limit = expected_chunk_bytes(
+            size=status["size"], chunk_size=status["chunk_size"], index=index
+        )
+    except ValueError as exc:
+        raise _chunked_upload_http_error(exc) from exc
+    data = bytearray()
+    async for block in request.stream():
+        if len(data) + len(block) > limit:
+            raise HTTPException(status_code=413, detail="Chunk exceeds expected size")
+        data.extend(block)
+    return await run_in_threadpool(
+        _persist_staging_chunk, store, upload_id, index, bytes(data), x_chunk_sha256
+    )
+
+
+@router.post("/upload/staging/{upload_id}/seal")
+def staging_seal(upload_id: str, request: Request) -> dict[str, Any]:
+    _require_staging_upload(request, upload_id)
+    store = request.app.state.ingest_staging
+    with _staging_locks[hash(upload_id) % len(_staging_locks)]:
+        _get_staged_upload(store, upload_id)
+        try:
+            _, meta = store.assemble_to_file(upload_id)
+        except (ChunkedUploadError, ValueError) as exc:
+            raise _chunked_upload_http_error(exc) from exc
+        store.discard_sealed_parts(meta)
+        return _staging_view(store, meta)
+
+
+@router.post(
+    "/upload/staging/{upload_id}/ingest", dependencies=[Depends(require_api_token)]
+)
+def staging_ingest(
+    upload_id: str, body: StagingIngestRequest, request: Request
+) -> dict[str, Any]:
+    _staging_key()
+    store = request.app.state.ingest_staging
+    with _staging_locks[hash(upload_id) % len(_staging_locks)]:
+        meta = _get_staged_upload(store, upload_id)
+        path = store.sealed_path(meta)
+        if path is None:
+            raise HTTPException(status_code=409, detail="Upload must be sealed first")
+        return _ingest_http(
+            request,
+            meta.filename,
+            path=path,
+            source_url=body.source_url,
+            metadata=body.metadata,
+        )
 
 
 @router.post(
