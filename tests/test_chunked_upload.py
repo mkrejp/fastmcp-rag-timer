@@ -188,3 +188,69 @@ def test_chunked_upload_delete(client: TestClient, rag_root: Path) -> None:
     deleted = client.delete(f"/upload/{upload_id}")
     assert deleted.status_code == 204
     assert not (rag_root / "uploads" / upload_id).exists()
+
+
+def test_staging_recovers_chunk_after_restart_and_separates_ingest(
+    rag_root: Path,
+    accnt_root: Path,
+    fake_embed: Callable[[str], list[float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_MODE", "ingester")
+    monkeypatch.setenv("RAG_STAGING_TOKEN", "test-staging-only")
+    monkeypatch.setenv("RAG_API_TOKEN", "test-staging-writer")
+    from rag.app import create_app
+
+    data = b"resumable document"
+    init_headers = {"Authorization": "Bearer test-staging-only"}
+    with patched_embeddings(fake_embed):
+        app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
+        with TestClient(app) as first:
+            init = first.post(
+                "/upload/staging/init",
+                headers=init_headers,
+                json={
+                    "queue_item_id": "test-item",
+                    "filename": "resume.txt",
+                    "size": len(data),
+                    "sha256": _sha256(data),
+                    "chunk_size": 9,
+                },
+            )
+            assert init.status_code == 200, init.text
+            upload = init.json()
+            base = f"/upload/staging/{upload['upload_id']}"
+            headers = {"Authorization": f"Bearer {upload['upload_token']}"}
+            chunk = data[:9]
+            first_headers = {**headers, "X-Chunk-SHA256": _sha256(chunk)}
+            response = first.put(f"{base}/chunks/0", headers=first_headers, content=chunk)
+            assert response.status_code == 200, response.text
+
+            # Model a process exit after the part rename and before receipt commit.
+            store = app.state.ingest_staging
+            meta = store.get_session(upload["upload_id"])
+            meta.received.clear()
+            store._write_meta(meta)
+
+        app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
+        with TestClient(app) as second:
+            progress = second.get(base, headers=headers)
+            assert progress.json()["received_indexes"] == [0]
+            assert second.get(base, headers=init_headers).status_code == 401
+            remaining = data[9:]
+            chunk_headers = {**headers, "X-Chunk-SHA256": _sha256(remaining)}
+            for _ in range(2):
+                response = second.put(
+                    f"{base}/chunks/1", headers=chunk_headers, content=remaining
+                )
+                assert response.status_code == 200, response.text
+            for _ in range(2):
+                sealed = second.post(f"{base}/seal", headers=headers)
+                assert sealed.status_code == 200, sealed.text
+                assert sealed.json()["staged"]
+                assert sealed.json()["queue_item_id"] == "test-item"
+            denied = second.post(f"{base}/ingest", headers=headers, json={})
+            assert denied.status_code == 401
+            writer = {"Authorization": "Bearer test-staging-writer"}
+            ingested = second.post(f"{base}/ingest", headers=writer, json={})
+            assert ingested.status_code == 200, ingested.text
