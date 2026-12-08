@@ -886,18 +886,14 @@ def _staging_capability(key: str, upload_id: str) -> str:
     ).hexdigest()
 
 
-def _get_staged_upload(
-    store: ChunkedUploadStore, upload_id: str
-) -> UploadSessionMeta:
+def _get_staged_upload(store: ChunkedUploadStore, upload_id: str) -> UploadSessionMeta:
     try:
         return store.get_session(upload_id)
     except (ChunkedUploadError, ValueError) as exc:
         raise _chunked_upload_http_error(exc) from exc
 
 
-def _staging_view(
-    store: ChunkedUploadStore, meta: UploadSessionMeta
-) -> dict[str, Any]:
+def _staging_view(store: ChunkedUploadStore, meta: UploadSessionMeta) -> dict[str, Any]:
     return {
         **store.received_summary(meta),
         "queue_item_id": meta.queue_item_id,
