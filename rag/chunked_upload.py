@@ -86,6 +86,7 @@ class UploadSessionMeta:
     content_type: str | None
     expires_at: str
     created_at: str
+    queue_item_id: str | None = None
     received: dict[str, ChunkReceipt] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -100,6 +101,7 @@ class UploadSessionMeta:
             "content_type": self.content_type,
             "expires_at": self.expires_at,
             "created_at": self.created_at,
+            "queue_item_id": self.queue_item_id,
             "received": {k: v.to_dict() for k, v in self.received.items()},
         }
 
@@ -124,6 +126,7 @@ class UploadSessionMeta:
             ),
             expires_at=str(data["expires_at"]),
             created_at=str(data["created_at"]),
+            queue_item_id=data.get("queue_item_id"),
             received=received,
         )
 
@@ -194,7 +197,7 @@ class ChunkedUploadStore:
     def _assembled_path(self, upload_id: str, filename: str) -> Path:
         """Return the reassembled file path inside staging."""
         safe_name = Path(filename).name or "document.bin"
-        return self._session_dir(upload_id) / safe_name
+        return self._session_dir(upload_id) / "assembled" / safe_name
 
     def _write_meta(self, meta: UploadSessionMeta) -> None:
         """Atomically persist session metadata."""
@@ -307,13 +310,15 @@ class ChunkedUploadStore:
         sha256: str,
         content_type: str | None = None,
         chunk_size: int | None = None,
+        queue_item_id: str | None = None,
     ) -> UploadSessionMeta:
         """Initialize a new chunked upload session."""
-        self.cleanup_expired()
+        if queue_item_id is None:
+            self.cleanup_expired()
         self.ensure_layout()
 
         safe_filename = Path(filename).name
-        if not safe_filename:
+        if safe_filename in {"", ".", ".."}:
             raise ValueError("filename is required")
 
         digest = normalize_sha256(sha256)
@@ -346,6 +351,7 @@ class ChunkedUploadStore:
             content_type=content_type,
             expires_at=expires.isoformat(),
             created_at=utc_now_iso(),
+            queue_item_id=queue_item_id,
             received={},
         )
         self._session_dir(upload_id).mkdir(parents=True, exist_ok=True)
@@ -357,6 +363,21 @@ class ChunkedUploadStore:
         """Return session metadata after expiry checks."""
         meta = self._load_meta(upload_id)
         self._require_active(meta)
+        if meta.queue_item_id is None:
+            return meta
+        # A restart can happen after the atomic part rename but before the
+        # receipt write. Recover from the saved part rather than asking for it.
+        recovered = False
+        for path in self._chunks_dir(upload_id).glob("*.part"):
+            index = int(path.stem)
+            key = str(index)
+            if key not in meta.received:
+                meta.received[key] = ChunkReceipt(
+                    path.stat().st_size, self._file_sha256(path)
+                )
+                recovered = True
+        if recovered:
+            self._write_meta(meta)
         return meta
 
     def delete_session(self, upload_id: str) -> bool:
@@ -420,6 +441,10 @@ class ChunkedUploadStore:
         meta = self._load_meta(upload_id)
         self._require_active(meta)
 
+        out_path = self._assembled_path(upload_id, meta.filename)
+        if meta.queue_item_id is not None and out_path.is_file():
+            return out_path, meta
+
         missing = [
             i
             for i in range(meta.chunk_count)
@@ -428,7 +453,7 @@ class ChunkedUploadStore:
         if missing:
             raise ValueError(f"missing chunk indexes: {missing}")
 
-        out_path = self._assembled_path(upload_id, meta.filename)
+        out_path.parent.mkdir(exist_ok=True)
         tmp_out = out_path.with_suffix(out_path.suffix + ".tmp")
         digest = hashlib.sha256()
         with tmp_out.open("wb") as out_handle:
@@ -448,6 +473,16 @@ class ChunkedUploadStore:
 
         os.replace(tmp_out, out_path)
         return out_path, meta
+
+    def sealed_path(self, meta: UploadSessionMeta) -> Path | None:
+        """Return the published assembly, which only exists after hash verification."""
+        path = self._assembled_path(meta.upload_id, meta.filename)
+        return path if path.is_file() else None
+
+    def discard_sealed_parts(self, meta: UploadSessionMeta) -> None:
+        """Drop redundant parts only after the assembly and receipts are durable."""
+        if self.sealed_path(meta) is not None:
+            shutil.rmtree(self._chunks_dir(meta.upload_id), ignore_errors=True)
 
     def received_summary(self, meta: UploadSessionMeta) -> dict[str, Any]:
         """Shape progress fields for HTTP status responses."""
