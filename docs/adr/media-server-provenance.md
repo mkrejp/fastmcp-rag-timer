@@ -77,7 +77,13 @@ Every document used (books, magazines, scans, texts, images) carries provenance 
 
 **`license_id=Copyright` or `Unknown` does not by itself forbid hosting** when attribution is complete.
 
-**Implementation status (updated 2026-12-10):** the former gap is closed. [#93](https://github.com/mkrejp/fastmcp-rag-timer/pull/93) changed `rag/image_visibility.py` `image_binary_serving_allowed()` so that `GET /images/{doc_id}/{image_id}` serves bytes when attribution is complete, including `license_id` `Copyright` / `Unknown`. It still fails closed (403) for missing/empty `license_status`, for `quarantine` / `takedown` / `restricted`, for `Copyright` / `Unknown` / `CC-BY-NC*` / `CC-BY-ND*` / `pd_us` without `attribution_text`, and for `Permission` without evidence URL and attribution. (Before #93, [#90](https://github.com/mkrejp/fastmcp-rag-timer/pull/90) had left the old gate unchanged.)
+**Implementation status (updated 2026-12-10):** the former gap is closed.
+[#93](https://github.com/mkrejp/fastmcp-rag-timer/pull/93) changed `rag/image_visibility.py` `image_binary_serving_allowed()`
+so that `GET /images/{doc_id}/{image_id}` serves bytes when attribution is complete, including `license_id` `Copyright` / `Unknown`.
+It still fails closed (403) for missing/empty `license_status`, for `quarantine` / `takedown` / `restricted`,
+for `Copyright` / `Unknown` / `CC-BY-NC*` / `CC-BY-ND*` / `pd_us` without `attribution_text`,
+and for `Permission` without evidence URL and attribution.
+(Before #93, [#90](https://github.com/mkrejp/fastmcp-rag-timer/pull/90) had left the old gate unchanged.)
 
 ### 2.3 Status namespaces (must not clash)
 
