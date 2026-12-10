@@ -42,7 +42,7 @@ Sibling repository (when checked out): `/agent/repos/TrailsAssemblage` — see i
 
 ## Fleet pace (the telegraph): rules for cloud agents
 
-Applies to every cloud agent (for example a Cursor agent) working in this repo for the fleet, and to
+Applies to every cloud agent (for example a Cursor agent) working in this repository for the fleet, and to
 whoever launches one. Approved by Marek on 2026-12-07 (relayed by `grokkapitan`), updated for DEV SLOW and
 per-agent pause on 2026-12-10. Details and the full contract: `README.md` (fleet pace) and the fleet pace docs in acp-hub and mcpserv-dev-lodge.
 
