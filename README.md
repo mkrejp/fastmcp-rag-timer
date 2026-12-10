@@ -211,8 +211,7 @@ Embedding REST routes (multipart upload, chunked upload, PDF alias, images, dele
   `license_id`, `attribution_text`, `license_status`, `media_asset_id`, `caption`) matched by
   `image_id` (optional `page` / `crop_index`); no re-embed; same auth as `DELETE`. Unknown
   `image_id` values are reported per item. Approved policy (ADR §2.2, 2026-12-03): image bytes may be served when
-  attribution is complete, including `license_id=Copyright`. **Implementation gap:** `GET /images/...` still returns
-  **403** for `license_id` `Copyright` / `Unknown` and empty/hidden `license_status` ([`image_visibility.py`](rag/image_visibility.py)).
+  attribution is complete, including `license_id=Copyright`. Implemented in #93 (`image_binary_serving_allowed()` in [`image_visibility.py`](rag/image_visibility.py)): `GET /images/...` returns **403** for empty/`quarantine`/`takedown`/`restricted` `license_status`, for `Copyright` / `Unknown` / `CC-BY-NC*` / `CC-BY-ND*` / `pd_us` without `attribution_text`, and for `Permission` without evidence URL and attribution.
 - `POST /documents/{doc_id}/supersede` — atomically link this document as superseded by `new_doc_id`
   (sets both sides + `doc_status=superseded`; optional `correction_note`)
 - `POST /documents/{doc_id}/unsupersede` — atomically remove that link from both documents (`doc_status` is deleted only when it is `superseded`)
@@ -445,8 +444,7 @@ on that page) are extra constraints. Allowed fields: `source_url`, `license_id`,
 `attribution_text`, `license_status`, `media_asset_id`, `caption`. Unknown `image_id` values
 are returned as `not_found` items; the rest of the batch still applies. Repeating the same
 body is idempotent (`unchanged`). Setting provenance does not by itself change §2.2 policy (attributed `Copyright` may be
-hostable). **Implementation gap:** `GET /images/{doc_id}/{image_id}` still returns **403** for empty/hidden
-`license_status` or `license_id` `Copyright` / `Unknown` until `image_binary_serving_allowed()` matches ADR §2.2.
+hostable). The serving gate was aligned with ADR §2.2 in #93: `GET /images/{doc_id}/{image_id}` returns **403** only for empty/hidden `license_status` or when the required `attribution_text` (or `Permission` evidence) is missing.
 
 MCP `update_figure_metadata` mirrors this. Search hits (`search_domain_knowledge` JSON,
 `search_with_context`, `get_document_chunks`, `get_document_images` figures) always expose
