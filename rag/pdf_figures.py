@@ -26,6 +26,7 @@ from rag.figure_summary import FigureLlmBudget, build_figure_summary
 from rag.logging_setup import get_logger
 from rag.ocr import ocr_pil_image
 from rag.payloads import build_figure_payload
+from rag.text_repair import looks_garbled, repair_czech_mac
 from rag.pdf_io import PdfSource, open_pymupdf
 
 logger = get_logger("rag.pdf_figures")
@@ -247,7 +248,18 @@ def merge_placements(
     return merged
 
 
-def _layout_blocks(page: Any) -> list[dict[str, Any]]:
+def _text_layer_garbled(doc: Any, *, max_pages: int = 40) -> bool:
+    """Document-level check of the PyMuPDF text layer for the Mac mix-up."""
+    parts: list[str] = []
+    try:
+        for index in range(min(doc.page_count, max_pages)):
+            parts.append(doc.load_page(index).get_text() or "")
+    except Exception:
+        return False
+    return looks_garbled("\n".join(parts))
+
+
+def _layout_blocks(page: Any, *, repair: bool = False) -> list[dict[str, Any]]:
     """Return text blocks from ``page.get_text('dict')``."""
     try:
         data = page.get_text("dict")
@@ -266,6 +278,7 @@ def _layout_blocks(page: Any) -> list[dict[str, Any]]:
             bbox = line.get("bbox") or block.get("bbox")
             if not bbox:
                 continue
+            text = repair_czech_mac(text) if repair else text
             lines.append({"text": text.strip(), "bbox": tuple(bbox)})
     return lines
 
@@ -489,13 +502,15 @@ def gather_related_refs(
 
 
 def _ocr_from_text_layer(
-    page: Any, bbox: Sequence[float]
+    page: Any, bbox: Sequence[float], *, repair: bool = False
 ) -> tuple[str, str, float | None, int, str]:
     """Extract text inside bbox via PDF text layer."""
     try:
         text = page.get_textbox(bbox) or ""
     except Exception:
         text = ""
+    if repair:
+        text = repair_czech_mac(text)
     text = _normalize_space(text)
     if not text:
         return "", "", None, 0, "none"
@@ -614,6 +629,8 @@ def iterate_figure_records(
         page_count = doc.page_count
         placements = merge_placements(raw, page_count=page_count)
         doc_page_texts = _page_texts_from_chunks(chunks)
+        # Chunks come from the repaired pypdf text; keep PyMuPDF text aligned.
+        garbled_layer = _text_layer_garbled(doc)
         render_dpi = resolve_figure_render_dpi()
         ocr_dpi = resolve_figure_ocr_dpi()
         min_ratio = resolve_figure_min_area_ratio()
@@ -638,7 +655,7 @@ def iterate_figure_records(
                 placement.page_scan = True
                 continue
 
-            lines = _layout_blocks(page)
+            lines = _layout_blocks(page, repair=garbled_layer)
             caption, label, figure_number, caption_source = detect_caption(
                 lines,
                 clipped,
@@ -664,7 +681,7 @@ def iterate_figure_records(
             image_id = image_sha256[:16]
 
             ocr_text, ocr_raw, ocr_conf, ocr_words, ocr_source = _ocr_from_text_layer(
-                page, clipped
+                page, clipped, repair=garbled_layer
             )
             if not ocr_text:
                 ocr_pix = page.get_pixmap(clip=fitz.Rect(clipped), dpi=ocr_dpi)
