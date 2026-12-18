@@ -541,16 +541,18 @@ def resolve_figure_summary_max_chars() -> int:
 def resolve_figure_summary_llm() -> str:
     """LLM backend for figure summaries.
 
-    Allowed values: ``off`` (default), ``novita``, ``openrouter``. Unknown
-    values fail closed to ``off``. This does not change ingest embeddings.
+    Allowed values: ``off`` (default), ``novita``, ``openrouter``, ``bay``
+    (the InferenceBay chat chain). Unknown values fail closed to ``off``. This
+    does not change ingest embeddings. With ``bay``, a rung pace still decides
+    whether captions run, and the chain decides which provider runs them.
     """
     from rag import fleet_pace
 
+    raw = os.getenv("FIGURE_SUMMARY_LLM", "off").strip().lower()
     paced = fleet_pace.figure_override()
     if paced is not None:
-        return paced
-    raw = os.getenv("FIGURE_SUMMARY_LLM", "off").strip().lower()
-    return raw if raw in ("off", "novita", "openrouter") else "off"
+        return "bay" if raw == "bay" and paced != "off" else paced
+    return raw if raw in ("off", "novita", "openrouter", "bay") else "off"
 
 
 def resolve_figure_summary_llm_provider() -> str:

@@ -77,7 +77,9 @@ in any backup or restore of `/data/rag`. Long-term backup **target** is Hugging 
 | `OPENROUTER_API_KEY` | unset | OpenRouter inference key (Cloud Agent development and planning). Not used for BGE-M3 embeddings |
 | `OPENROUTER_MANAGEMENT_KEY` | unset | OpenRouter management key for attaching NVIDIA / Novita BYOK. Not used for chat or embeddings |
 | `OPENROUTER_MODEL` | unset | Optional OpenRouter catalog model ID for development calls |
-| `FIGURE_SUMMARY_LLM` | `off` | RAGloader/ingester figure captions: `off` (default), `novita`, or `openrouter` (richer grounded visitor caption). Does not change BGE-M3 ingest embeddings |
+| `FIGURE_SUMMARY_LLM` | `off` | RAGloader/ingester figure captions: `off` (default), `novita`, `openrouter`, or `bay` (InferenceBay chain) (richer grounded visitor caption). Does not change BGE-M3 ingest embeddings |
+| `INFERENCE_EMBED_CHAIN` / `INFERENCE_CHAT_CHAIN` | unset | Ordered provider failover for ingest embeddings / figure captions (`FIGURE_SUMMARY_LLM=bay`): Hetzner, Novita, Gemini and others. See [InferenceBay](docs/inference-bay.md) |
+| `HETZNER_INFERENCE_TOKEN` | unset | Hetzner Inference API token, used only by InferenceBay |
 | `FIGURE_SUMMARY_LLM_PROVIDER` | `novita` | OpenRouter `provider.only` when figure LLM is `openrouter`: `novita` or `nvidia` |
 | `FIGURE_SUMMARY_LLM_MODEL` | unset | Optional catalog ID for figure LLM (`z-ai/glm-4.6` when OpenRouter mode is on and this is unset) |
 | `BGE_M3_NOVITA_API_KEY` | unset | Preferred Novita API credential for ingest embeddings |
@@ -158,7 +160,7 @@ refreshes the cache. A ring lands within the fleet's 5-minute budget.
 | `query` | `EMBEDDING_PROVIDER_QUERY` / `SEARCH` | Applied only if the provider is usable in this process: `fastembed` must be installed (it is not in the reader image), and `novita` needs a Novita key. Both are BGE-M3 1024-dim, so the index stays valid. |
 | `rerank` | `CHAT_HELPER_RERANK` | Daily caps still apply. |
 | `chat` | `CHAT_HELPER_CHAT` | Daily caps and the gateway key requirement still apply. |
-| `figure` | `FIGURE_SUMMARY_LLM` | `off` / `novita` / `openrouter`. |
+| `figure` | `FIGURE_SUMMARY_LLM` | `off` / `novita` / `openrouter`. With `FIGURE_SUMMARY_LLM=bay`, `off` stops captions and any other value runs the InferenceBay chain. |
 
 | Env | Role |
 | --- | --- |

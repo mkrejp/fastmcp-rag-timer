@@ -78,6 +78,7 @@ from rag.image_visibility import (
     patch_images_visibility_batch,
     resolve_image_provenance,
 )
+from rag.inference_bay import status as inference_bay_status
 from rag.ingest import ingest_bytes, ingest_path, meta_to_public
 from rag.ingest_jobs import IngestJobStore, public_job_view
 from rag.ingest_lock import IngestBusyError, ingest_busy, ingest_busy_body
@@ -812,6 +813,7 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
             "sync_push_on_ingest": sync_push_on_ingest_enabled(),
             "chat_helper": helper_public_status(),
             "nvidia_nim": nvidia_nim_status(),
+            "inference_bay": inference_bay_status(),
             "openrouter": openrouter_status(),
         }
         _record_http(route="health", ok=status == "ok")

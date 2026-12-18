@@ -1,7 +1,7 @@
 """Extractive and optional LLM summaries for ``pdf_figure`` records.
 
 Default is free extractive text. Optional ``FIGURE_SUMMARY_LLM=openrouter``
-(or ``novita``) is for **RAGloader / ingester** richer visitor-facing captions
+(or ``novita``, or ``bay`` for the InferenceBay chat chain) is for **RAGloader / ingester** richer visitor-facing captions
 grounded in on-page caption, OCR, and related spans. Summaries never write
 vectors. Production search embeddings stay Novita / FastEmbed BGE-M3.
 """
@@ -402,6 +402,18 @@ def _llm_summary_via_backend(
         related_text_refs=related_text_refs,
         span_texts=span_texts,
     )
+    if backend == "bay":
+        from rag.inference_bay import chat
+
+        reply = chat(messages, max_tokens=_OPENROUTER_MAX_TOKENS)
+        if reply is None:
+            return None
+        parsed = _parse_llm_payload(
+            reply.text, span_texts, related_text_refs=related_text_refs
+        )
+        if parsed is None:
+            return None
+        return parsed[0], parsed[1], f"{reply.provider}:{reply.model}"
     if backend == "openrouter":
         model = _resolve_openrouter_figure_model()
         content = openrouter_chat_completion(
@@ -492,10 +504,14 @@ def build_figure_summary(
         ocr_text=ocr_text,
     )
     mode = resolve_figure_summary_llm()
-    if mode not in ("novita", "openrouter") or llm_budget is None:
+    if mode not in ("novita", "openrouter", "bay") or llm_budget is None:
         return extractive_summary, extractive_sentences, "extractive", None
 
-    if mode == "openrouter":
+    if mode == "bay":
+        # One cache entry per input, whichever provider wrote it: a re-run of a
+        # large load after a failover must not pay for the same caption twice.
+        model_hint = provider = "chain"
+    elif mode == "openrouter":
         model_hint = _resolve_openrouter_figure_model()
         provider = resolve_figure_summary_llm_provider()
     else:
