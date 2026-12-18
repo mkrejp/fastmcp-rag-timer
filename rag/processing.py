@@ -10,6 +10,7 @@ from typing import Any
 from pypdf import PdfReader
 
 from rag.geojson import geojson_to_records
+from rag.text_repair import looks_garbled, repair_czech_mac
 
 DEFAULT_CHUNK_SIZE = 1000
 
@@ -63,6 +64,12 @@ def extract_pdf_text(
         pages.append({"page": page_num, "text": text})
         if text:
             parts.append(text)
+    # Decide per document: a garbled font shows up on every page, while a
+    # short page alone may lack enough evidence.
+    if looks_garbled("\n".join(parts)):
+        for entry in pages:
+            entry["text"] = repair_czech_mac(entry["text"])
+        parts = [e["text"] for e in pages if e["text"]]
     fulltext = "\n".join(parts).strip()
     return fulltext, pages
 
