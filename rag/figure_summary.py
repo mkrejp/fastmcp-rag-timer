@@ -1,9 +1,10 @@
 """Extractive and optional LLM summaries for ``pdf_figure`` records.
 
 Default is free extractive text. Optional ``FIGURE_SUMMARY_LLM=openrouter``
-(or ``novita``, or ``bay`` for the InferenceBay chat chain) is for **RAGloader / ingester** richer visitor-facing captions
-grounded in on-page caption, OCR, and related spans. Summaries never write
-vectors. Production search embeddings stay Novita / FastEmbed BGE-M3.
+(or ``novita``, or ``bay`` for the InferenceBay chat chain) is for
+**RAGloader / ingester** richer visitor-facing captions grounded in on-page
+caption, OCR, and related spans. Summaries never write vectors. Production
+search embeddings stay Novita / FastEmbed BGE-M3.
 """
 
 from __future__ import annotations
