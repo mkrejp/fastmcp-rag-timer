@@ -5,7 +5,8 @@
     "area": "rag-kvalita",
     "role": "The only writer into the RAG; loads books/OCR from Czech Digital Library (CDN); pairs captions to images; coordinates the verification plan.",
     "owns": "rag-kvalita.md (operator noticeboard, not in this repo)",
-    "contributions": "Verified in repo: verification payload fields (reliability, verification[], source_key, content_hash, source_axis) in rag/verification_meta.py. Reported by operator, not verifiable in repo: approved verification plan PLAN.md rev2; sole live RAG writer policy; overeni-plan/PLAN.md."
+    "contributions": "Verified in repo: verification payload fields (reliability, verification[], source_key, content_hash, source_axis) in rag/verification_meta.py. Reported by operator, not verifiable in repo: approved verification plan PLAN.md rev2; sole live RAG writer policy; overeni-plan/PLAN.md.",
+    "decision2_trial": "Trial: Decision 2 pre-filter and faithfulness check as a signal before writes, after the content STOP ends."
   },
   {
     "name": "TesterVerifier",
@@ -13,7 +14,8 @@
     "area": "rag-kvalita",
     "role": "Tests and verifies RAG data (GPS checks, PATCH metadata canary tests, sample checks).",
     "owns": null,
-    "contributions": "Verified in repo: tests/test_document_metadata.py and related tests use fixture agent name TesterVerifier. Reported by operator, not verifiable in repo: whole-RAG GPS verification counts (760 ok, 40 uncertain, 4 rejected, 527 placeholders); pilot-30 verification."
+    "contributions": "Verified in repo: tests/test_document_metadata.py and related tests use fixture agent name TesterVerifier. Reported by operator, not verifiable in repo: whole-RAG GPS verification counts (760 ok, 40 uncertain, 4 rejected, 527 placeholders); pilot-30 verification.",
+    "decision2_trial": "Trial: Decision 2 rubric_faithfulness as second model for Novita outputs (two-model rule)."
   },
   {
     "name": "ResearcherImprover",
@@ -21,7 +23,8 @@
     "area": "rag-kvalita",
     "role": "Researches improvements; maintains Slepá kolej (dead-end tasks) on the operator box.",
     "owns": "slepa-kolej (operator box)",
-    "contributions": "not attributable from repo history"
+    "contributions": "not attributable from repo history",
+    "decision2_trial": "Trial: Decision 2 Slepá kolej triage (slepa_kolej_triage)."
   },
   {
     "name": "Documentator",
@@ -37,7 +40,8 @@
     "area": "obsah-gps",
     "role": "Researcher/fact hunter for reliable, copyright-free facts (CDN, Kramerius, public sources); extracts facts from magazines OCR.",
     "owns": "obsah-gps.md (operator noticeboard, not in this repo)",
-    "contributions": "Reported by operator, not verifiable in repo: verification plan review; magazine OCR fact extraction."
+    "contributions": "Reported by operator, not verifiable in repo: verification plan review; magazine OCR fact extraction.",
+    "decision2_trial": "Trial: Decision 2 page pre-filter (ingest_prefilter) as ranking/hint only."
   },
   {
     "name": "Knihobeznik",
@@ -45,7 +49,8 @@
     "area": "obsah-gps",
     "role": "Researches candidate public-domain books (Art Nouveau, 19th c.–1st quarter 20th c., Bohemia, Moravia, Vienna).",
     "owns": null,
-    "contributions": "not attributable from repo history"
+    "contributions": "not attributable from repo history",
+    "decision2_trial": "Trial: Decision 2 page pre-filter (ingest_prefilter) as ranking/hint only."
   },
   {
     "name": "FotoImporter",
@@ -61,7 +66,8 @@
     "area": "obsah-gps",
     "role": "Links text to Czech municipality (obec) and GPS.",
     "owns": null,
-    "contributions": "not attributable from repo history"
+    "contributions": "not attributable from repo history",
+    "decision2_trial": "Trial: Decision 2 Slepá kolej triage (slepa_kolej_triage)."
   },
   {
     "name": "SeceseArtNove",
@@ -149,7 +155,8 @@
     "area": "coordination",
     "role": "Coordinator; reads all noticeboard sections.",
     "owns": "spolecne.md, pripojeni-a-konfigurace.md, noticeboard README (operator box)",
-    "contributions": "not attributable from repo history"
+    "contributions": "not attributable from repo history",
+    "decision2_trial": "Trial: Decision 2 task routing suggestion (later)."
   },
   {
     "name": "StavebníLóže",

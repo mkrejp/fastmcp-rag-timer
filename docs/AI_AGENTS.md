@@ -205,3 +205,15 @@ not to route through OpenRouter are in
 ## Contribution verification note
 
 Attributions marked **Verified** were checked against this repository or public GitHub PR URLs. **Reported by operator** items are included as Marek supplied them and are **not** stored in this repository. No git commit in ``mkrejp/fastmcp-rag-timer`` names an agent unless noted (e.g. test fixtures). Merge commits are authored by **mkrejp**.
+
+## Gemini Decision 2 shared tool (TRIAL, not production; 2026-12-17)
+
+`gemini-decision-2` does not generate text; it returns calibrated probabilities for yes/no, choice and rubric questions. On the operator box it is exposed as a shared CLI/library: ``/workspace/gemini-decision/decide.py`` (not in this repository). Output is a suggestion only; nothing is written to the RAG automatically. Use only public / public-domain data. Production use only on Marek's word.
+
+| Agent | Trial use of Decision 2 |
+| --- | --- |
+| Knihobeznik, KnihomolFactHunter | Page pre-filter (``ingest_prefilter``) as ranking/hint only. |
+| RAGloader | Pre-filter and faithfulness check (``rubric_faithfulness``) as a signal before writes, after the content STOP ends. |
+| TesterVerifier | ``rubric_faithfulness`` as second model for Novita outputs (two-model rule). |
+| ObecVazby, ResearcherImprover | Slepá kolej triage (``slepa_kolej_triage``). |
+| KapitánVšíInteligence | Later: task routing suggestion. |
