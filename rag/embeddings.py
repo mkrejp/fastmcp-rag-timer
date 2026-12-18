@@ -69,8 +69,15 @@ def resolve_embedding_provider() -> EmbeddingProvider:
     return parsed if parsed is not None else DEFAULT_EMBEDDING_PROVIDER
 
 
+def ingest_chain_ids() -> list[str]:
+    """Return the InferenceBay ingest chain (``[]`` = single provider mode)."""
+    from rag.inference_bay import chain
+
+    return [provider.id for provider in chain("embed")]
+
+
 def resolve_embedding_provider_ingest() -> EmbeddingProvider:
-    """Return the ingest/reindex embedding backend (process-wide)."""
+    """Return the single ingest backend used when no InferenceBay chain is set."""
     parsed = _parse_provider_env("EMBEDDING_PROVIDER_INGEST")
     return parsed if parsed is not None else resolve_embedding_provider()
 
@@ -118,8 +125,11 @@ def validate_embedding_configuration() -> None:
             f"Ingest provider {ingest!r} uses {ingest_dim}-dim text vectors but "
             f"query {query!r} uses {query_dim}-dim. Both must be BGE-M3 1024."
         )
+    from rag import inference_bay
     from rag.app_mode import is_reader_mode
 
+    if not is_reader_mode():
+        inference_bay.validate()
     if is_reader_mode() and query == "fastembed":
         logger.warning(
             "APP_MODE=reader with EMBEDDING_PROVIDER_QUERY=fastembed loads local "
@@ -151,7 +161,9 @@ def embedding_provider_status() -> dict[str, str | int | None]:
     """Summarize ingest vs query providers for health/admin (no secrets)."""
     ingest = resolve_embedding_provider_ingest()
     query = resolve_embedding_provider_query_unvalidated()
+    ids = ingest_chain_ids()
     return {
+        "ingest_chain": ",".join(ids) or None,
         "default_provider": resolve_embedding_provider(),
         "ingest_provider": ingest,
         "ingest_model": provider_text_model(ingest),
@@ -487,9 +499,15 @@ def get_ingest_embeddings(
 
     Calls are sliced by ``RAG_EMBED_BATCH`` (default 32). Novita sends each
     slice as one HTTP ``input`` array; FastEmbed encodes each slice locally.
+    ``INFERENCE_EMBED_CHAIN`` replaces this with InferenceBay failover, unless
+    the caller passes its own ``api_key``.
     """
     if not texts:
         return []
+    if api_key is None and ingest_chain_ids():
+        from rag.inference_bay import embed_document
+
+        return embed_document(texts, batch=resolve_embed_batch())
     provider = resolve_embedding_provider_ingest()
     expected = provider_text_dim(provider)
     batch = resolve_embed_batch()
