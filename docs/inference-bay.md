@@ -2,7 +2,7 @@
 
 InferenceBay (`rag/inference_bay.py`) lets the ingester use several inference providers through one interface, with failover, shared rate limits and spend caps. It is **off until a chain is set**; without one the ingester behaves as before. The reader (query embeddings, rerank) never uses it.
 
-**Status:** proposed, tested with mocks only. It extends the split in [inference roles](./adr/inference-roles.md), so it needs Marek's decision before a chain is set in production.
+**Status:** proposed. The live probe passed on 2026-12-18 for `novita` and `hetzner` (embeddings and captions; lowest cosine 0.9999 on six Czech and German sentences). No book has been loaded through it yet. It extends the split in [inference roles](./adr/inference-roles.md), so it needs Marek's decision before a chain is set in production.
 
 ## Which provider can do what
 
