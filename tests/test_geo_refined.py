@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from rag.geo_index import MAX_GEO_BATCH_SIZE, coerce_geo_batch_items
 from rag.geo_refined import (
     GeoRefinedPayloadError,
