@@ -68,10 +68,13 @@ from rag.search_context import (
     enrich_knowledge_hit,
     search_catalog,
 )
+from rag.catalog_page import filter_catalog_entries, page_sequence, page_text
 from rag.search_hits import (
     attach_source_url_and_page,
     build_image_search_hit,
     build_knowledge_hit,
+    display_page_number,
+    display_source_type,
     geo_header_suffix,
     page_image_id_for_hit,
     resolved_source_url,
@@ -423,39 +426,90 @@ def register_mcp_tools(
         return decorator
 
     @mcp.tool()
-    def list_documents(since: str = "") -> str:
+    def list_documents(
+        since: str = "",
+        limit: int = 0,
+        offset: int = 0,
+        filename: str = "",
+        mime: str = "",
+        status: str = "",
+    ) -> str:
         """List documents stored in the persistent RAG catalog.
 
         Optional ``since`` is an ISO-8601 timestamp compared to
-        ``uploaded_at`` (inclusive). Empty ``since`` returns the full catalog.
+        ``uploaded_at`` (inclusive). Empty ``since`` returns the full catalog
+        (same JSON array as before). ``limit`` / ``offset`` page that list;
+        ``limit=0`` means no page cap. ``filename`` is a case-insensitive
+        substring; ``mime`` and ``status`` are case-insensitive exact
+        matches. When ``limit`` or ``offset`` is set, the result is
+        ``{total, offset, limit, documents}`` instead of a bare array.
         """
 
         def _body() -> str:
             cutoff = since.strip() or None
             try:
-                docs = storage.list_documents(since=cutoff)
+                docs = filter_catalog_entries(
+                    storage.list_documents(since=cutoff),
+                    filename=filename,
+                    mime=mime,
+                    status=status,
+                )
+                page, total = page_sequence(docs, offset=offset, limit=limit)
             except ValueError as exc:
                 return f"Error list_documents: {exc}"
-            if not cutoff and not docs:
-                return "No documents stored."
-            return json.dumps(docs, ensure_ascii=False, indent=2)
+            paging = offset != 0 or limit != 0
+            filtered = bool(filename.strip() or mime.strip() or status.strip())
+            if not paging:
+                if not cutoff and not filtered and not docs:
+                    return "No documents stored."
+                return json.dumps(page, ensure_ascii=False, indent=2)
+            return json.dumps(
+                {
+                    "total": total,
+                    "offset": offset,
+                    "limit": limit or None,
+                    "documents": page,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
 
         return _run_mcp_tool(
             "list_documents",
-            request_chars=len(since),
+            request_chars=len(since) + len(filename) + len(mime) + len(status),
             source=None,
             fn=_body,
         )
 
     @mcp.tool()
-    def get_document_text(doc_id: str) -> str:
-        """Return processed full text for a document id (fast disk read)."""
+    def get_document_text(doc_id: str, offset: int = 0, limit: int = 0) -> str:
+        """Return processed full text for a document id (fast disk read).
+
+        ``offset`` / ``limit`` page by character. Omitted (both 0) returns
+        the full text string as before. When paging, the result is
+        ``{doc_id, total_chars, offset, limit, text}``.
+        """
 
         def _body() -> str:
             text = storage.read_fulltext(doc_id)
             if text is None:
                 return f"Document not found: {doc_id}"
-            return text
+            if offset == 0 and limit == 0:
+                return text
+            try:
+                sliced, total = page_text(text, offset=offset, limit=limit)
+            except ValueError as exc:
+                return f"Error get_document_text: {exc}"
+            return json.dumps(
+                {
+                    "doc_id": doc_id,
+                    "total_chars": total,
+                    "offset": offset,
+                    "limit": limit or None,
+                    "text": sliced,
+                },
+                ensure_ascii=False,
+            )
 
         return _run_mcp_tool(
             "get_document_text",
@@ -465,8 +519,15 @@ def register_mcp_tools(
         )
 
     @mcp.tool()
-    def get_document_chunks(doc_id: str) -> str:
-        """Return processed chunks JSON for a document id."""
+    def get_document_chunks(
+        doc_id: str, offset: int = 0, limit: int = 0
+    ) -> str:
+        """Return processed chunks JSON for a document id.
+
+        ``offset`` / ``limit`` page the chunk array. Omitted (both 0) returns
+        the full JSON array as before. When paging, the result is
+        ``{doc_id, total, offset, limit, chunks}``.
+        """
 
         def _body() -> str:
             chunks = storage.read_chunks(doc_id)
@@ -481,7 +542,23 @@ def register_mcp_tools(
                 item = attach_preferred_geo(dict(chunk), fallback=fallback)
                 attach_source_url_and_page(item, chunk, document_fallback=fallback)
                 items.append(item)
-            return json.dumps(items, ensure_ascii=False, indent=2)
+            if offset == 0 and limit == 0:
+                return json.dumps(items, ensure_ascii=False, indent=2)
+            try:
+                page, total = page_sequence(items, offset=offset, limit=limit)
+            except ValueError as exc:
+                return f"Error get_document_chunks: {exc}"
+            return json.dumps(
+                {
+                    "doc_id": doc_id,
+                    "total": total,
+                    "offset": offset,
+                    "limit": limit or None,
+                    "chunks": page,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
 
         return _run_mcp_tool(
             "get_document_chunks",
@@ -1055,8 +1132,6 @@ def register_mcp_tools(
                     if len(json_hits) >= limit and want_json:
                         break
                     doc_id = payload.get("doc_id", "")
-                    source_type = payload.get("source_type", "pdf_chunk")
-                    page_number = payload.get("page_number")
                     image_id = payload.get("image_id")
                     text = payload.get("content_summary") or payload.get("text", "")
                     page_image_id = page_image_id_for_hit(
@@ -1070,6 +1145,12 @@ def register_mcp_tools(
                             storage, hit_doc_id
                         )
                     document_fallback = doc_geo_cache.get(hit_doc_id)
+                    source_type = display_source_type(
+                        payload, document_fallback
+                    )
+                    page_number = display_page_number(
+                        payload, document_fallback
+                    )
                     if want_json:
                         json_hits.append(
                             build_knowledge_hit(
