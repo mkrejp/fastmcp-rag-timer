@@ -12,7 +12,7 @@ import math
 import re
 import unicodedata
 from datetime import datetime, timezone
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Iterator, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -56,6 +56,13 @@ _LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _PAIR_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*[,;/\s]\s*(-?\d+(?:\.\d+)?)")
+# Free text needs decimal degrees: integers there are dates, times, page numbers.
+_TEXT_PAIR_RE = re.compile(
+    r"(?<![\d.])(-?\d{1,3}\.\d+)(?!\.?\d)\s*[,;/\s]\s*(-?\d{1,3}\.\d+)(?!\.?\d)"
+)
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?")
+# How far after a label the pair may start.
+_LABEL_WINDOW_CHARS = 80
 
 GeoPrecision = Literal["municipality", "cast_obce", "street", "building"]
 GeoConfidenceLevel = Literal["high", "medium", "low"]
@@ -337,19 +344,38 @@ def _is_coord_label(key: str) -> bool:
     return compact in _COORD_LABEL_TOKENS or compact.startswith("souradnice")
 
 
-def _pair_from_text(text: str, *, require_label: bool) -> tuple[float, float] | None:
-    """Parse a decimal lat/lon pair, optionally requiring a Souradnice-style label."""
+def _labeled_pairs(folded: str) -> Iterator[tuple[float, float]]:
+    """Yield each decimal pair that starts shortly after a coordinate label."""
+    for label in _LABEL_RE.finditer(folded):
+        match = _TEXT_PAIR_RE.search(folded, label.end())
+        if not match or match.start() - label.end() > _LABEL_WINDOW_CHARS:
+            continue
+        pair = _pair_from_numbers(
+            _as_float(match.group(1)),
+            _as_float(match.group(2)),
+        )
+        if pair is not None:
+            yield pair
+
+
+def _pair_from_text(
+    text: str, *, require_label: bool, require_unique: bool = False
+) -> tuple[float, float] | None:
+    """Parse a decimal lat/lon pair, optionally requiring a Souradnice-style label.
+
+    ISO dates are ignored. ``require_unique`` returns ``None`` when the labeled
+    pairs differ, so a multi-object document has no document-wide location.
+    """
     if not text:
         return None
-    folded = _fold_geo_text(text)
+    folded = _ISO_DATE_RE.sub("|", _fold_geo_text(text))
     if require_label:
-        match = _LABEL_RE.search(folded)
-        if not match:
-            return None
-        rest = folded[match.end() :]
-    else:
-        rest = folded.strip()
-    pair_match = _PAIR_RE.search(rest)
+        pairs = _labeled_pairs(folded)
+        if not require_unique:
+            return next(pairs, None)
+        distinct = set(pairs)
+        return distinct.pop() if len(distinct) == 1 else None
+    pair_match = _PAIR_RE.search(folded.strip())
     if not pair_match:
         return None
     return _pair_from_numbers(
@@ -385,7 +411,11 @@ def _original_from_value(key: str, value: object) -> tuple[float, float] | None:
     if isinstance(value, Mapping):
         return _structured_lat_lon(value)
     if isinstance(value, str):
-        return _pair_from_text(value, require_label=not _is_coord_label(key))
+        return _pair_from_text(
+            value,
+            require_label=not _is_coord_label(key),
+            require_unique=key == "fulltext",
+        )
     return None
 
 
@@ -416,7 +446,9 @@ def original_lat_lon(payload: Mapping[str, Any] | None) -> tuple[float, float] |
     for key in _TEXT_SCAN_KEYS:
         value = payload.get(key)
         if isinstance(value, str):
-            found = _pair_from_text(value, require_label=True)
+            found = _pair_from_text(
+                value, require_label=True, require_unique=key == "fulltext"
+            )
             if found is not None:
                 return found
     return None
