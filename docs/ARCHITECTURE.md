@@ -454,8 +454,8 @@ Chunking: page segments are concatenated until over `DEFAULT_CHUNK_SIZE` (1000 c
 `rag.document_replace.replace_document_content` (HTTP `PUT /documents/{doc_id}/content` and restore):
 
 1. Reject unknown `doc_id` (404) and empty `reason` / `content` (400).
-2. Re-chunk the new UTF-8 text with the same `process_document` / `DEFAULT_CHUNK_SIZE` path. PDFs are processed as `.txt` so restore of extracted fulltext does not need valid PDF bytes. JSON/GeoJSON is parsed when valid.
-3. Identical processed-text SHA-256 returns `status: unchanged` (no version, no writes).
+2. Re-chunk the new UTF-8 text with the same `process_document` / `DEFAULT_CHUNK_SIZE` path. PDFs are processed as `.txt` so restore of extracted fulltext does not need valid PDF bytes; OCR page marker lines (`===== PAGE n =====`) set each chunk's page, otherwise it is 0. JSON/GeoJSON is parsed when valid.
+3. Identical processed-text SHA-256 returns `status: unchanged` (no version, no writes), except when marked PDF text gives other pages than the indexed chunks have.
 4. `dry_run=true` returns old/new hashes, chunk counts, `next_version`, `dropped_chunk_fields`, and `affected_locality_links` without writing.
 5. Archive current fulltext under `{RAG_DATA_ROOT}/versions/{doc_id}/vNNNN/` (`manifest.json` + `fulltext.txt`) and append `versions/{doc_id}/index.json`. Snapshots live only on this node's `{RAG_DATA_ROOT}` volume (not copied to the peer node).
 6. Embed with `get_ingest_embeddings` (same ingest backend as upload). Insert new `pdf_chunk` points with IDs `uuid5(NAMESPACE_URL, f"{doc_id}:g{generation}:{chunk_index}")`. These IDs are **not** `stable_point_id(doc_id, chunk_index)`; geo refine and locality denormalize fall back to payload `doc_id` + `chunk_index`.

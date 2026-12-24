@@ -24,6 +24,7 @@ from rag.document_replace import (
 )
 from rag.geo_index import refine_geo
 from rag.ingest import content_sha256, ingest_bytes, stable_point_id
+from rag.processing import chunk_page_segments, split_page_markers
 from rag.storage import RagStorage
 from rag.vectorstore import denormalize_knowledge_localities, upsert_locality_links
 from tests.conftest import AUTH_HEADERS, patched_embeddings
@@ -951,3 +952,92 @@ def test_replace_reports_locality_links_without_deleting_them(
     assert refined["written"] is True
     live = _chunks(qdrant_client, doc_id)[0].payload or {}
     assert live["geo_refined"]["lat"] == pytest.approx(49.1951)
+
+
+def _marked_pages(count: int) -> str:
+    """Build OCR text in the catalogue's page-marker format."""
+    return "\n".join(
+        f"===== PAGE {n} (({n})) issue=1 pid=uuid:ab-{n} =====\nStrana cislo {n} text."
+        for n in range(1, count + 1)
+    )
+
+
+def _ingest_pdf(
+    rag_storage: RagStorage,
+    qdrant_client: QdrantClient,
+    fake_embed: Callable[[str], list[float]],
+) -> str:
+    """Ingest a small PDF and return its ``doc_id``."""
+    return _ingest_note(
+        rag_storage,
+        qdrant_client,
+        fake_embed,
+        filename="volume.pdf",
+        data=build_image_rich_pdf(),
+    )
+
+
+def test_replace_pdf_sets_pages_from_markers(
+    rag_storage: RagStorage,
+    qdrant_client: QdrantClient,
+    fake_embed: Callable[[str], list[float]],
+) -> None:
+    """Marked PDF text should give each chunk its 0-based page."""
+    doc_id = _ingest_pdf(rag_storage, qdrant_client, fake_embed)
+    content = _marked_pages(3)
+    result = replace_document_content(
+        storage=rag_storage,
+        qdrant=qdrant_client,
+        collection_name=COLLECTION,
+        doc_id=doc_id,
+        content=content,
+        reason="clean OCR",
+        embed_fn=fake_embed,
+    )
+    assert result["pages_indexed"] == 3
+    payloads = [point.payload or {} for point in _chunks(qdrant_client, doc_id)]
+    assert {p["page_number"]: p["text"] for p in payloads} == {
+        n - 1: f"Strana cislo {n} text." for n in range(1, 4)
+    }
+    assert rag_storage.read_fulltext(doc_id) == content
+
+
+def test_replace_same_pdf_text_repairs_lost_pages_once(
+    rag_storage: RagStorage,
+    qdrant_client: QdrantClient,
+    fake_embed: Callable[[str], list[float]],
+) -> None:
+    """Identical marked text should fix page 0 chunks, then be a no-op."""
+    doc_id = _ingest_pdf(rag_storage, qdrant_client, fake_embed)
+
+    def put() -> dict[str, Any]:
+        """Send the same marked text."""
+        return replace_document_content(
+            storage=rag_storage,
+            qdrant=qdrant_client,
+            collection_name=COLLECTION,
+            doc_id=doc_id,
+            content=_marked_pages(3),
+            reason="clean OCR",
+            embed_fn=fake_embed,
+        )
+
+    with patch("rag.document_replace.split_page_markers", return_value=[]):
+        put()
+    pages = {(p.payload or {})["page_number"] for p in _chunks(qdrant_client, doc_id)}
+    assert pages == {0}
+
+    assert put()["status"] == "replaced"
+    pages = {(p.payload or {})["page_number"] for p in _chunks(qdrant_client, doc_id)}
+    assert pages == {0, 1, 2}
+    assert put()["status"] == "unchanged"
+
+
+def test_page_markers_split_long_pages_and_reject_bad_order() -> None:
+    """Chunks stay within one page; unordered markers are not trusted."""
+    text = f"Uvod\n----- PAGE 2 pid=x -----\n{'a' * 1500}\n----- PAGE 5 pid=y -----\nb"
+    chunks = chunk_page_segments(split_page_markers(text))
+    assert [(c["index"], c["page"]) for c in chunks] == [(0, 1), (1, 1), (2, 4)]
+    assert chunks[0]["text"].startswith("Uvod")
+    assert split_page_markers("=== PAGE 2 ===\na\n=== PAGE 1 ===\nb") == []
+    assert split_page_markers("Plain text about PAGE 3.") == []

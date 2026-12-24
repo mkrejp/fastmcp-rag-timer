@@ -55,7 +55,9 @@ from rag.processing import (
     JSON_EXTENSIONS,
     PDF_EXTENSIONS,
     TEXT_EXTENSIONS,
+    chunk_page_segments,
     process_document,
+    split_page_markers,
 )
 from rag.qdrant_backend import upsert_points_batched
 from rag.qdrant_scan import iter_scrolled_points
@@ -202,7 +204,9 @@ def prepare_replacement(
     """Chunk ``content`` with the ingest pipeline used at upload.
 
     PDFs are always processed as plain text so a restore of extracted
-    fulltext does not have to be valid PDF bytes. JSON/GeoJSON is parsed
+    fulltext does not have to be valid PDF bytes. OCR page marker lines
+    (``===== PAGE n =====``) in PDF text set each chunk's page; without
+    usable markers every chunk gets page 0. JSON/GeoJSON is parsed
     when the payload is valid; otherwise it falls back to plain text.
     ``overwrite_original`` is true when the original file should be
     rewritten to match the new content (text and successfully parsed JSON).
@@ -211,7 +215,8 @@ def prepare_replacement(
     suffix = Path(filename).suffix.lower()
     if suffix in PDF_EXTENSIONS:
         fulltext, chunks = process_document(_as_txt_name(filename), data)
-        return fulltext, chunks, False
+        paged_chunks = chunk_page_segments(split_page_markers(fulltext))
+        return fulltext, paged_chunks or chunks, False
     try:
         fulltext, chunks = process_document(filename, data)
     except ValueError:
@@ -219,6 +224,25 @@ def prepare_replacement(
         return fulltext, chunks, suffix in TEXT_EXTENSIONS
     overwrite = suffix in TEXT_EXTENSIONS or suffix in JSON_EXTENSIONS
     return fulltext, chunks, overwrite
+
+
+def _pages_need_repair(
+    filename: str, chunks: list[dict[str, Any]], old_chunks: list[Any]
+) -> bool:
+    """Return whether marked pages differ from the pages now indexed.
+
+    Lets the same PDF text be sent again to fix page numbers that an earlier
+    replace lost. Text without page markers never triggers a rewrite.
+    """
+    if Path(filename).suffix.lower() not in PDF_EXTENSIONS:
+        return False
+    new_pages = sorted(int(chunk.get("page", 0)) for chunk in chunks)
+    if not any(new_pages):
+        return False
+    old_pages = sorted(
+        int((point.payload or {}).get("page_number") or 0) for point in old_chunks
+    )
+    return new_pages != old_pages
 
 
 def _source_type_filter(doc_id: str, source_type: str) -> Filter:
@@ -763,7 +787,10 @@ def _replace_document_content(
         affected_locality_links=affected_links,
     )
 
-    if old_hash == new_hash:
+    pages_indexed = len({int(chunk.get("page", 0)) for chunk in chunks})
+    if old_hash == new_hash and not _pages_need_repair(
+        meta.filename, chunks, old_chunks
+    ):
         logger.info("Content replace no-op doc_id=%s (identical hash)", doc_id)
         return {
             "status": "unchanged",
@@ -785,6 +812,7 @@ def _replace_document_content(
             "new_content_hash": new_hash,
             "old_chunk_count": len(old_chunks),
             "new_chunk_count": len(chunks),
+            "pages_indexed": pages_indexed,
             "image_points_preserved": image_points,
             **side,
         }
@@ -926,6 +954,7 @@ def _replace_document_content(
         "content_hash": new_hash,
         "previous_content_hash": old_hash,
         "chunks_indexed": len(chunks),
+        "pages_indexed": pages_indexed,
         "chunks_removed": len(old_ids) - len(leftover_old_ids),
         "image_points_preserved": image_points,
         "author": author,
