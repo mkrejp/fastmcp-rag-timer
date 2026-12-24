@@ -351,7 +351,7 @@ HTTP mutating routes follow the same split: reader returns **403** before handle
 Tool behavior:
 
 - `list_documents`: JSON of `storage.list_documents(since=)`, or `"No documents stored."` when the catalog is empty and `since` is omitted. `since` is an ISO-8601 timestamp compared inclusively to `uploaded_at`.
-- `get_document_text` / `get_document_chunks`: disk reads of processed artifacts; missing ID returns a not-found string
+- `get_document_text` / `get_document_chunks`: disk reads of processed artifacts; missing ID returns a not-found string. `get_document_chunks` computes document-level coordinates once and runs off the event loop so `/health` stays responsive on large documents.
 - `get_document_images`: JSON of `DocumentMeta.images` plus optional public URL from `PUBLIC_BASE_URL`
 - `get_image`: inline MCP image up to 5 MiB; larger files return a fetch hint (`PUBLIC_BASE_URL/images/...` or a relative path)
 - `ingest_text`: if the filename is not a supported suffix, appends `.txt`; calls `ingest_bytes`; returns JSON, a structured `{error: ingest_busy, retry_after}` object when the ingest slot is full, or `"Error ingesting text: ..."`

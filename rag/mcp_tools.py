@@ -30,7 +30,7 @@ from rag.figure_index import list_image_records as scroll_image_records
 from rag.figure_index import reindex_figures_for_doc
 from rag.figure_index import verify_image_record as apply_verify_image_record
 from rag.figure_metadata import FigureMetadataError, patch_figures_metadata
-from rag.geo_index import document_geo_fallback
+from rag.geo_index import document_geo_fallback, enrich_document_chunks
 from rag.geo_index import list_geo_refinements as list_geo_refinement_records
 from rag.geo_index import refine_geo as apply_refine_geo
 from rag.geo_index import refine_geo_batch as apply_refine_geo_batch
@@ -96,6 +96,7 @@ from rag.verification_meta import DocumentMetadataError
 
 logger = get_logger("rag.mcp")
 _CHAT_HELPER_LIMITER = anyio.CapacityLimiter(2)
+_DOCUMENT_CHUNKS_LIMITER = anyio.CapacityLimiter(2)
 
 
 def _safe_trails_forward(
@@ -465,29 +466,29 @@ def register_mcp_tools(
         )
 
     @mcp.tool()
-    def get_document_chunks(doc_id: str) -> str:
-        """Return processed chunks JSON for a document id."""
+    async def get_document_chunks(doc_id: str) -> str:
+        """Return processed chunks JSON for a document id.
+
+        Document-level coordinates are computed once (fulltext is not
+        re-scanned per chunk). Runs off the event loop so ``/health``
+        stays responsive on large documents.
+        """
 
         def _body() -> str:
             chunks = storage.read_chunks(doc_id)
             if chunks is None:
                 return f"Document chunks not found: {doc_id}"
-            fallback = document_geo_fallback(storage, doc_id)
-            items: list[Any] = []
-            for chunk in chunks:
-                if not isinstance(chunk, dict):
-                    items.append(chunk)
-                    continue
-                item = attach_preferred_geo(dict(chunk), fallback=fallback)
-                attach_source_url_and_page(item, chunk, document_fallback=fallback)
-                items.append(item)
+            items = enrich_document_chunks(storage, doc_id, chunks)
             return json.dumps(items, ensure_ascii=False, indent=2)
 
-        return _run_mcp_tool(
-            "get_document_chunks",
-            request_chars=len(doc_id),
-            source=None,
-            fn=_body,
+        return await anyio.to_thread.run_sync(
+            lambda: _run_mcp_tool(
+                "get_document_chunks",
+                request_chars=len(doc_id),
+                source=None,
+                fn=_body,
+            ),
+            limiter=_DOCUMENT_CHUNKS_LIMITER,
         )
 
     @mcp.tool()

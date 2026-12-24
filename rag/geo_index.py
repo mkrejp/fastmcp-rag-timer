@@ -18,6 +18,7 @@ from rag.geo_refined import (
     GeoRefinedNotFoundError,
     GeoRefinedPayloadError,
     apply_geo_refined,
+    attach_preferred_geo,
     coerce_filter_argument,
     coerce_geo_refined_argument,
     geo_patch,
@@ -33,6 +34,7 @@ from rag.geo_refined import (
 from rag.ingest import stable_image_point_id, stable_point_id
 from rag.logging_setup import get_logger
 from rag.qdrant_scan import iter_scrolled_points
+from rag.search_hits import attach_source_url_and_page
 from rag.storage import ImageMeta, RagStorage
 from rag.verification_meta import is_hidden_doc_status
 
@@ -984,3 +986,43 @@ def document_geo_fallback(storage: RagStorage, doc_id: str) -> dict[str, Any] | 
     if fulltext and "fulltext" not in payload:
         payload["fulltext"] = fulltext
     return payload or None
+
+
+def compact_document_geo_fallback(
+    storage: RagStorage, doc_id: str
+) -> dict[str, Any] | None:
+    """Scan document fulltext for coordinates once, then drop the raw text.
+
+    ``document_geo_fallback`` embeds the whole fulltext so labeled original
+    coordinates can be recovered. ``attach_preferred_geo`` then re-scans that
+    string for every chunk. On a large document that blocks the reader for
+    minutes. This helper runs ``original_lat_lon`` once, copies structured
+    ``lat``/``lon`` onto the payload, and removes ``fulltext``.
+    """
+    payload = document_geo_fallback(storage, doc_id)
+    if payload is None:
+        return None
+    original = original_lat_lon(payload)
+    compact = {key: value for key, value in payload.items() if key != "fulltext"}
+    if original is not None:
+        compact.setdefault("lat", original[0])
+        compact.setdefault("lon", original[1])
+    return compact
+
+
+def enrich_document_chunks(
+    storage: RagStorage,
+    doc_id: str,
+    chunks: list[Any],
+) -> list[Any]:
+    """Attach preferred geo and source URL/page using a one-pass document fallback."""
+    fallback = compact_document_geo_fallback(storage, doc_id)
+    items: list[Any] = []
+    for chunk in chunks:
+        if not isinstance(chunk, dict):
+            items.append(chunk)
+            continue
+        item = attach_preferred_geo(dict(chunk), fallback=fallback)
+        attach_source_url_and_page(item, chunk, document_fallback=fallback)
+        items.append(item)
+    return items

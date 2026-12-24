@@ -12,11 +12,11 @@ Aliases: `APP_MODE` or `RAG_APP_MODE`. Shortcuts: `readonly`→reader, `ingest`�
 
 ## Decided topology (2026-11-18)
 
-**Warm reader + cold ingester.**
+**Sleeping reader + cold ingester.**
 
 | Piece | Where (now) | State | Notes |
 | --- | --- | --- | --- |
-| Reader | **Railway** | Always running (warm) | Public read/MCP; ~4 GB+ plan with Novita query; custom domain when cut over |
+| Reader | **Railway** | Sleeps when idle; allow 3 min to wake | Public read/MCP; ~4 GB+ plan with Novita query; custom domain when cut over. Marek 2026-12-24: keep Railway `sleepApplication` ON; warmup 3 min; no env change. |
 | Ingester | **Railway** | **Stopped** most of the time (cold) | Start only to ingest → publish → apply on reader → stop again; volume kept |
 | Hetzner / Coolify | — | **Deferred** | No VPS, no Coolify apps, no Hostinger DNS until Marek calls the system stable / release-ready |
 
@@ -78,7 +78,7 @@ Same images and env contract as Coolify; two Railway services, **two volumes** (
 
 | Service | Image | `APP_MODE` | Domain (when configured) | Runtime |
 | --- | --- | --- | --- | --- |
-| Reader | `Dockerfile.reader` | `reader` | `art-nouveau-rag.animarium.ai` (live) | Always on |
+| Reader | `Dockerfile.reader` | `reader` | `art-nouveau-rag.animarium.ai` (live) | Sleeps when idle; allow 3 min to wake |
 | Ingester | `Dockerfile.ingester` | `ingester` | `art-nouveau-rag-ingest.animarium.ai` (live) | Start on demand, then stop |
 
 Volume each: mount at `/data`, `RAG_DATA_ROOT=/data/rag`. Observed size ~**39 GB** per full copy → plan **≥ 50–60 GB** volume capacity on the reader (smallest sensible: enough for current seed + ~20% headroom; do not shrink below used bytes).
