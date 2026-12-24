@@ -150,6 +150,52 @@ def test_enrich_matches_naive_fulltext_scan(rag_storage: RagStorage) -> None:
     assert got == expected
 
 
+def _write_document_metadata_coords(
+    storage: RagStorage,
+    *,
+    lat: float | None,
+    lon: float | None,
+) -> None:
+    """Store incomplete or unusable document-level lat/lon on ``DOC_ID``."""
+    meta = storage.read_meta(DOC_ID)
+    assert meta is not None
+    meta.lat = lat
+    meta.lon = lon
+    storage.write_meta(meta)
+
+
+@pytest.mark.parametrize(
+    ("meta_lat", "meta_lon"),
+    [
+        (50.0, None),
+        (950.0, 14.0),
+    ],
+)
+def test_incomplete_or_unusable_metadata_coords_match_naive_scan(
+    rag_storage: RagStorage,
+    meta_lat: float | None,
+    meta_lon: float | None,
+) -> None:
+    """Bad metadata lat/lon must not mix with Souradnice recovered from text.
+
+    Incomplete ``lat`` without ``lon`` used to keep 50.0 and take lon from the
+    labeled pair (a wrong point). Out-of-range ``lat=950`` used to hide the
+    labeled pair entirely. Both must match the old per-chunk fulltext scan:
+    49.19522, 16.60796.
+    """
+    _fulltext, chunks = _build_large_document(rag_storage)
+    _write_document_metadata_coords(rag_storage, lat=meta_lat, lon=meta_lon)
+    compact = compact_document_geo_fallback(rag_storage, DOC_ID)
+    assert compact is not None
+    assert compact["lat"] == pytest.approx(LABELED_LAT)
+    assert compact["lon"] == pytest.approx(LABELED_LON)
+    expected = _naive_enrich(rag_storage, DOC_ID, chunks)
+    got = enrich_document_chunks(rag_storage, DOC_ID, chunks)
+    assert got == expected
+    assert got[0]["lat"] == pytest.approx(LABELED_LAT)
+    assert got[0]["lon"] == pytest.approx(LABELED_LON)
+
+
 def test_get_document_chunks_missing_id(client: TestClient) -> None:
     """A missing document id should return the not-found string."""
     _initialize(client)

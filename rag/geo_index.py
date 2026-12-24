@@ -996,8 +996,9 @@ def compact_document_geo_fallback(
     ``document_geo_fallback`` embeds the whole fulltext so labeled original
     coordinates can be recovered. ``attach_preferred_geo`` then re-scans that
     string for every chunk. On a large document that blocks the reader for
-    minutes. This helper runs ``original_lat_lon`` once, copies structured
-    ``lat``/``lon`` onto the payload, and removes ``fulltext``.
+    minutes. This helper runs ``original_lat_lon`` once, copies the recovered
+    ``lat``/``lon`` onto the payload (replacing an incomplete or out-of-range
+    pair already in metadata), and removes ``fulltext``.
     """
     payload = document_geo_fallback(storage, doc_id)
     if payload is None:
@@ -1005,8 +1006,8 @@ def compact_document_geo_fallback(
     original = original_lat_lon(payload)
     compact = {key: value for key, value in payload.items() if key != "fulltext"}
     if original is not None:
-        compact.setdefault("lat", original[0])
-        compact.setdefault("lon", original[1])
+        compact["lat"] = original[0]
+        compact["lon"] = original[1]
     return compact
 
 
