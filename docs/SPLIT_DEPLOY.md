@@ -16,7 +16,7 @@ Aliases: `APP_MODE` or `RAG_APP_MODE`. Shortcuts: `readonly`→reader, `ingest`�
 
 | Piece | Where (now) | State | Notes |
 | --- | --- | --- | --- |
-| Reader | **Railway** | Sleeps when idle; allow 3 min to wake | Public read/MCP; ~4 GB+ plan with Novita query; custom domain when cut over. Marek 2026-12-24: keep Railway `sleepApplication` ON; warmup 3 min; no env change. |
+| Reader | **Railway** | Sleeps when idle; allow 3 min to wake | Public read/MCP; ~4 GB+ plan with Novita query; custom domain when cut over. Marek 2026-12-24: keep Railway `sleepApplication` ON; warmup 3 min; no env change. Heavy MCP reads (`list_documents`, `get_document_text`, `get_document_chunks`) log `duration_ms`/`response_bytes` and share `RAG_FULLTEXT_READ_CONCURRENCY` (default 1). `GET /health` reports `latency_ms`. |
 | Ingester | **Railway** | **Stopped** most of the time (cold) | Start only to ingest → publish → apply on reader → stop again; volume kept |
 | Hetzner / Coolify | — | **Deferred** | No VPS, no Coolify apps, no Hostinger DNS until Marek calls the system stable / release-ready |
 
