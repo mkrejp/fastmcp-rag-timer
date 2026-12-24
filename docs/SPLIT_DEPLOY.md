@@ -155,6 +155,24 @@ Operator loop with live push:
 
 **Cron (future / safety-net):** a scheduled `rag-diff-push.py` (or equivalent) can catch missed hooks; not required for the happy path. Prefer setting `RAG_SYNC_NIGHTLY_OFFLINE=1` during quiet windows if auto-push is enabled.
 
+#### Repair documents whose reader points drifted
+
+Until `content_revision` was added to the content fingerprint, a `PUT /documents/{doc_id}/content` with **unchanged text** (PDF page-number repair) was pushed as metadata-only. The reader got the new catalog entry but kept its old chunk points. Both catalogs now match, so a normal push skips such a document; it must be forced.
+
+1. Deploy the ingester with the fix. An older reader accepts the forced push; upgrade it too, or every later metadata edit of a replaced document is sent as a full upsert.
+2. Find affected documents: those where `GET /documents/{doc_id}/versions` lists fewer versions on the reader than on the ingester.
+3. Pause ingest between documents (the script does not share the app's document locks). With `QDRANT_MODE=embedded` also stop the ingester app; with `server` keep it running, because it hosts Qdrant.
+4. Preview, then push (repeat `--force-doc` per document):
+
+   ```bash
+   RAG_SKIP_DEFAULT_APP=1 python scripts/rag-diff-push.py --rag-root "$RAG_DATA_ROOT" \
+     --force-doc <doc_id> --dry-run
+   # expect the document under sample_full, then run again without --dry-run
+   ```
+
+   The push also carries any other pending differences. The reader deletes all points of each forced document, then inserts the ingester's points.
+5. Check `commit.release` in the output: `points_deleted` and `points_upserted` are non-zero and `points_payload_skipped` is 0. Compare versions and a sample search on the reader. To undo, `POST /sync/v1/rollback/{release_id}` before the next push.
+
 #### DR escape hatch: CLI stop-apply
 
 Keep `scripts/rag-publish.py` + `scripts/rag-apply-release.sh` for disaster recovery, first-time seed helpers, or when the sync API is unavailable. That path still needs the reader process **stopped** (embedded Qdrant single-writer lock).

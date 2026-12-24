@@ -44,6 +44,9 @@ _FINGERPRINT_TRANSIENT_EXTRA_KEYS = frozenset({"ingest_error"})
 FIGURES_METADATA_FINGERPRINT_KEY = "figures_metadata_fingerprint"
 # Persisted on ``meta.extra`` after ``reindex_figures`` (catalog + content).
 FIGURES_CONTENT_FINGERPRINT_KEY = "figures_content_fingerprint"
+# Persisted on ``meta.extra`` by each content replace (catalog + content). A
+# replace mints new chunk point ids even when the text ``sha256`` is unchanged.
+CONTENT_REVISION_KEY = "content_revision"
 
 # Document-level fields stored on ``meta.json`` (not only ``extra``) that affect
 # reader catalog parity and search filters.
@@ -178,19 +181,21 @@ def _fingerprint_map_for_storage(
 
 
 def document_content_fingerprint(meta: DocumentMeta) -> str:
-    """Return a content-only digest (processed bytes ``sha256``).
+    """Return a content-only digest (``sha256`` plus point-generation keys).
 
     Used with the reader ``documents_content`` catalog map to detect
     metadata-only drift without re-shipping embedding vectors. Optional
-    ``figures_content_fingerprint`` is included only when present so a
-    figure reindex is a full upsert; metadata-only patches omit it.
+    ``figures_content_fingerprint`` and ``content_revision`` are included only
+    when present, so a figure reindex or a content replace is a full upsert
+    even with unchanged text; metadata-only patches do not alter them.
     """
     sha = str(meta.sha256 or "")
     payload: dict[str, Any] = {"sha256": sha}
     extra = meta.extra if isinstance(meta.extra, Mapping) else {}
-    figures_fp = extra.get(FIGURES_CONTENT_FINGERPRINT_KEY)
-    if figures_fp:
-        payload[FIGURES_CONTENT_FINGERPRINT_KEY] = figures_fp
+    for key in (FIGURES_CONTENT_FINGERPRINT_KEY, CONTENT_REVISION_KEY):
+        value = extra.get(key)
+        if value:
+            payload[key] = value
     return canonical_json_digest(payload)
 
 
@@ -257,6 +262,7 @@ def build_file_diff(
     writer_locality_catalog: Mapping[str, str] | None = None,
     writer_host: str | None = None,
     force_baseline: bool = False,
+    force_full_doc_ids: Sequence[str] = (),
 ) -> ReleaseManifest:
     """Build a file+catalog (+ optional locality_links) diff.
 
@@ -268,16 +274,24 @@ def build_file_diff(
     ``locality_link_doc_ids_upserted`` lists docs whose ``locality_links``
     fingerprint differs. Link-only docs do **not** re-list file blobs (memory
     safe): the push path exports payload-only points for those docs.
+
+    ``force_full_doc_ids`` are always full upserts, even when both catalogs
+    match (repairs a reader whose points drifted from its catalog). Raises
+    ``ValueError`` when one of them is not in the writer catalog.
     """
     root = Path(storage.root)
     writer_fp = catalog_fingerprint(storage)
     reader_fp = dict(reader_catalog or {})
     baseline = force_baseline or not reader_fp
+    forced = set(force_full_doc_ids)
+    unknown = sorted(forced - writer_fp.keys())
+    if unknown:
+        raise ValueError(f"forced doc_ids not in writer catalog: {unknown}")
 
     upserted = sorted(
         doc_id
         for doc_id, digest in writer_fp.items()
-        if baseline or reader_fp.get(doc_id) != digest
+        if baseline or doc_id in forced or reader_fp.get(doc_id) != digest
     )
     deleted = sorted(doc_id for doc_id in reader_fp if doc_id not in writer_fp)
     metadata_only = (
@@ -285,7 +299,7 @@ def build_file_diff(
         if baseline
         else _metadata_only_doc_ids(
             storage,
-            upserted,
+            [doc_id for doc_id in upserted if doc_id not in forced],
             reader_catalog=reader_fp,
             reader_content_catalog=reader_content_catalog,
         )

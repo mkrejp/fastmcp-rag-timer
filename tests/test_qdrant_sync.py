@@ -210,7 +210,13 @@ def test_metadata_only_apply_uses_set_payload_not_upsert(tmp_path: Path) -> None
                     "text": "before",
                     "reliability": 3,
                 },
-            }
+            },
+            {
+                "collection": COLLECTION_NAME,
+                "id": "11111111-1111-1111-1111-111111111111",
+                "vector": None,
+                "payload": {"doc_id": doc_id, "text": "missing here"},
+            },
         ]
         with patch.object(client, "upsert") as mock_upsert:
             stats = apply_qdrant_release_with_client(
@@ -223,6 +229,7 @@ def test_metadata_only_apply_uses_set_payload_not_upsert(tmp_path: Path) -> None
         mock_upsert.assert_not_called()
         assert stats["points_upserted"] == 0
         assert stats["points_payload_merged"] == 1
+        assert stats["points_payload_skipped"] == 1
         updated = scroll_points_for_doc(
             client, collection_name=COLLECTION_NAME, doc_id=doc_id
         )

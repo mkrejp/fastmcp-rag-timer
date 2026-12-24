@@ -11,7 +11,7 @@ import json
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib.parse import urlencode, urljoin
 
 from qdrant_client import QdrantClient
@@ -232,11 +232,13 @@ def build_and_push(
     mark_published: bool = True,
     force_baseline: bool = False,
     dry_run: bool = False,
+    force_full_doc_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Diff against the reader, push chunks, commit. Returns a summary dict.
 
     No-op summary when there is nothing to publish. Raises ``DiffPushError`` on
     transport/API failures. Manual CLI may call this even when auto-push is off.
+    ``force_full_doc_ids`` re-ships those docs in full despite matching catalogs.
     """
     if sync_nightly_offline() and not dry_run:
         raise DiffPushError("RAG_SYNC_NIGHTLY_OFFLINE=1; refusing live push")
@@ -253,16 +255,20 @@ def build_and_push(
     parent = watermark.get("release_id")
     reader_catalog, reader_content, reader_locality = push.fetch_catalog()
     writer_locality = locality_links_catalog_fingerprint(qdrant)
-    manifest = build_file_diff(
-        storage,
-        parent_release_id=parent if isinstance(parent, str) else None,
-        reader_catalog=reader_catalog,
-        reader_content_catalog=reader_content or None,
-        reader_locality_catalog=reader_locality,
-        writer_locality_catalog=writer_locality,
-        writer_host=writer_host,
-        force_baseline=force_baseline,
-    )
+    try:
+        manifest = build_file_diff(
+            storage,
+            parent_release_id=parent if isinstance(parent, str) else None,
+            reader_catalog=reader_catalog,
+            reader_content_catalog=reader_content or None,
+            reader_locality_catalog=reader_locality,
+            writer_locality_catalog=writer_locality,
+            writer_host=writer_host,
+            force_baseline=force_baseline,
+            force_full_doc_ids=force_full_doc_ids,
+        )
+    except ValueError as exc:
+        raise DiffPushError(str(exc)) from exc
 
     summary = summarize_diff(manifest)
     # index.json alone is not a catalog change — ignore it for the no-op gate

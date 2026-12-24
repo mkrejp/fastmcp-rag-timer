@@ -59,6 +59,7 @@ from rag.processing import (
     process_document,
     split_page_markers,
 )
+from rag.publish.diff import CONTENT_REVISION_KEY
 from rag.qdrant_backend import upsert_points_batched
 from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import DocumentMeta, RagStorage, utc_now_iso
@@ -621,6 +622,7 @@ def _preserved_payload(
     smeared onto the new generation.
     """
     fields = chunk_payload_fields(meta.extra)
+    fields.pop(CONTENT_REVISION_KEY, None)  # catalog-only, stale on new points
     shared, dropped = _shared_chunk_fields(existing_chunks)
     for key, value in shared.items():
         fields.setdefault(key, value)
@@ -687,6 +689,7 @@ def _commit_processed(
     chunks: list[dict[str, Any]],
     new_hash: str,
     updated_at: str,
+    generation: int,
     overwrite_original: bool,
     content: str,
 ) -> None:
@@ -700,6 +703,8 @@ def _commit_processed(
     extra = dict(meta.extra)
     extra["content_hash"] = new_hash
     extra["updated_at"] = updated_at
+    # New point ids need a full Diff Push even when the text hash is unchanged.
+    extra[CONTENT_REVISION_KEY] = f"{generation}:{updated_at}"
     meta.extra = extra
     storage.write_meta(meta)
     if overwrite_original:
@@ -878,6 +883,7 @@ def _replace_document_content(
             chunks=chunks,
             new_hash=new_hash,
             updated_at=updated_at,
+            generation=snapshot.generation,
             overwrite_original=overwrite_original,
             content=new_content,
         )

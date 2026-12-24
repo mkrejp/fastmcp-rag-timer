@@ -439,6 +439,15 @@ def apply_qdrant_release_with_client(
     payload_merged = (
         apply_payload_only_records(client, payload_records) if payload_records else 0
     )
+    payload_skipped = len(payload_records) - payload_merged
+    if payload_skipped:
+        logger.warning(
+            "Qdrant sync: %s of %s metadata-only points were not updated "
+            "(missing on this node); docs=%s need a full push",
+            payload_skipped,
+            len(payload_records),
+            sorted(metadata_only_set),
+        )
     # Re-denormalize obec lists onto knowledge payloads from applied links
     # without re-shipping embedding vectors.
     link_payloads = [
@@ -467,6 +476,7 @@ def apply_qdrant_release_with_client(
         "points_deleted": deleted,
         "points_upserted": written,
         "points_payload_merged": payload_merged,
+        "points_payload_skipped": payload_skipped,
         "records_in_bundle": len(loaded),
         "metadata_only_docs": len(metadata_only_set),
         "locality_link_docs": len(link_only),

@@ -42,6 +42,14 @@ def main() -> int:
         help="Force a full baseline publish against the reader catalog",
     )
     parser.add_argument(
+        "--force-doc",
+        action="append",
+        default=[],
+        metavar="DOC_ID",
+        help="Re-push this doc in full (files + vectors) even when catalogs "
+        "match; repeatable",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Read-only trial: GET watermark/catalog, compute diff locally; no push",
@@ -64,6 +72,7 @@ def main() -> int:
             mark_published=not args.no_mark_published,
             force_baseline=bool(args.force_baseline),
             dry_run=bool(args.dry_run),
+            force_full_doc_ids=args.force_doc,
         )
     except DiffPushError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)

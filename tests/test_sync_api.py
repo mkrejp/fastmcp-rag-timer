@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
+from unittest.mock import patch
 
 import pytest
 from _pytest.monkeypatch import MonkeyPatch
@@ -13,12 +14,15 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import PointStruct
 
 from rag.config import COLLECTION_NAME
+from rag.document_replace import list_document_versions, replace_document_content
 from rag.embeddings import EMBEDDING_DIM
 from rag.image_embed import IMAGE_EMBEDDING_DIM
-from rag.ingest import stable_point_id
+from rag.ingest import ingest_bytes, stable_point_id
 from rag.publish.diff import build_file_diff, catalog_fingerprint
+from rag.publish.diff_push import DiffPushClient, DiffPushError, build_and_push
 from rag.publish.manifest import ReleaseManifest
 from rag.publish.qdrant_sync import (
+    delete_points_for_docs,
     export_points_for_docs,
     open_qdrant_for_sync,
     scroll_points_for_doc,
@@ -28,6 +32,7 @@ from rag.publish.sync_chunk import pack_blob_chunks, pack_points_chunks
 from rag.storage import RagStorage
 from rag.vectorstore import IMAGE_VECTOR_NAME, TEXT_VECTOR_NAME
 from tests.conftest import patched_embeddings
+from tests.fixtures.pdf_factory import build_image_rich_pdf
 
 SYNC_TOKEN = "test-sync-token-option-a"
 SYNC_HEADERS = {"Authorization": f"Bearer {SYNC_TOKEN}"}
@@ -717,3 +722,100 @@ def test_apply_qdrant_with_existing_client(tmp_path: Path) -> None:
         assert points[0].payload["text"] == "after"
     finally:
         client.close()
+
+
+def test_same_text_replace_and_forced_push_swap_reader_points(
+    reader_sync_client: TestClient,
+    rag_root: Path,
+    tmp_path: Path,
+    fake_embed: Callable[[str], list[float]],
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A page repair with unchanged text ships its points; force heals drift."""
+    monkeypatch.delenv("RAG_SYNC_NIGHTLY_OFFLINE", raising=False)
+    reader_qdrant = reader_sync_client.app.state.qdrant
+
+    def request_json(method: str, url: str, **kwargs: Any) -> Any:
+        """Route the push client's HTTP calls into the reader app."""
+        raw = kwargs.get("raw_body")
+        response = reader_sync_client.request(
+            method,
+            url,
+            headers=SYNC_HEADERS,
+            **({"content": raw} if raw is not None else {"json": kwargs.get("body")}),
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    monkeypatch.setattr("rag.publish.diff_push._request_json", request_json)
+    push_client = DiffPushClient("http://testserver", token=SYNC_TOKEN)
+
+    writer = RagStorage(str(tmp_path / "writer-replace"))
+    writer.ensure_layout()
+    qdrant = open_qdrant_for_sync(writer.qdrant_dir)
+
+    def push(**kwargs: Any) -> dict[str, Any]:
+        """Push the writer's diff to the reader."""
+        return build_and_push(writer, qdrant=qdrant, client=push_client, **kwargs)
+
+    def point_pages(client: Any) -> dict[str, int]:
+        """Map each knowledge point id of the document to its page."""
+        points = scroll_points_for_doc(
+            client, collection_name=COLLECTION_NAME, doc_id=doc_id
+        )
+        return {str(p.id): int(p.payload.get("page_number") or 0) for p in points}
+
+    def put() -> dict[str, Any]:
+        """Replace the document with the same page-marked text."""
+        return replace_document_content(
+            storage=writer,
+            qdrant=qdrant,
+            collection_name=COLLECTION_NAME,
+            doc_id=doc_id,
+            content="===== PAGE 1 =====\nPrvni.\n===== PAGE 2 =====\nDruha.",
+            reason="page repair",
+            embed_fn=fake_embed,
+        )
+
+    try:
+        doc_id = str(
+            ingest_bytes(
+                storage=writer,
+                qdrant=qdrant,
+                collection_name=COLLECTION_NAME,
+                filename="volume.pdf",
+                data=build_image_rich_pdf(),
+                embed_fn=fake_embed,
+            )["doc_id"]
+        )
+        with patch("rag.document_replace.split_page_markers", return_value=[]):
+            first = put()
+        push()
+        assert point_pages(reader_qdrant) == point_pages(qdrant)
+
+        repaired = put()
+        assert repaired["status"] == "replaced"
+        assert repaired["content_hash"] == first["content_hash"]
+        result = push()
+        assert result["docs_metadata_only"] == 0
+        release = result["commit"]["release"]
+        assert release["points_deleted"] > 0
+        assert release["points_upserted"] > 0
+        assert release["points_payload_skipped"] == 0
+        assert point_pages(reader_qdrant) == point_pages(qdrant)
+        reader = RagStorage(str(rag_root))
+        assert (
+            len(list_document_versions(storage=reader, doc_id=doc_id)["versions"]) == 2
+        )
+
+        # Points lost behind matching catalogs: only a forced push repairs them.
+        delete_points_for_docs(reader_qdrant, [doc_id])
+        assert push()["reason"] == "empty_diff"
+        preview = push(force_full_doc_ids=[doc_id], dry_run=True)
+        assert preview["sample_doc_ids_upserted_full"] == [doc_id]
+        assert push(force_full_doc_ids=[doc_id])["pushed"] is True
+        assert point_pages(reader_qdrant) == point_pages(qdrant)
+        with pytest.raises(DiffPushError, match="not in writer catalog"):
+            push(force_full_doc_ids=["missing"])
+    finally:
+        qdrant.close()
