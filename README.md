@@ -752,7 +752,10 @@ Endpoint: `https://rag-timer-00001-production.up.railway.app/mcp/` (Streamable H
 Auth: the **whole `/mcp` endpoint** requires `Authorization: Bearer <token>`.
 The write token comes from `MCP_API_TOKEN`; if that is unset, `RAG_API_TOKEN` is used.
 When `MCP_READ_TOKEN` is set, `/mcp` also accepts that token as **read-only**: `tools/list` returns only read tools, and `tools/call` of any write tool is a JSON-RPC error with HTTP **403**, including on `APP_MODE=ingester`. `MCP_READ_TOKEN` does not authorize HTTP write routes (`/upload`, `/upload-pdf`, document mutations, `/ingest-json`, `/sync/v1/*`, `/api/admin/*`).
-`RAG_LOAD_TOKEN` is for an agent that only adds documents. It opens `POST /upload`, the chunked upload routes and the document read routes. Every route that changes or deletes a stored document, and `GET /images/...`, answers **403**; `/upload-pdf` and `/ingest-json` stay closed too. `/mcp` treats it as read-only, because the MCP write tools can change stored documents. Uploading a file that is already stored returns the stored document unchanged; a file whose earlier load failed is loaded again. Set it on the ingester only, with a value of its own.
+`RAG_LOAD_TOKEN` is for an agent that only adds documents. It opens `POST /upload`, the chunked upload routes and the document read routes.
+Every route that changes or deletes a stored document, and `GET /images/...`, answers **403**; `/upload-pdf` and `/ingest-json` stay closed too.
+`/mcp` treats it as read-only, because the MCP write tools can change stored documents.
+Uploading a file that is already stored returns the stored document unchanged; a file whose earlier load failed is loaded again. Set it on the ingester only, with a value of its own.
 If neither write token is set and `MCP_READ_TOKEN` is also unset, `/mcp` and the embedding REST routes (`/upload`, chunked upload, `/upload-pdf`, `GET /images/...`, `PATCH`/`DELETE /documents/{doc_id}`, `PUT /documents/{doc_id}/content`, versions) fail closed with 503 and log a warning.
 Those embedding REST routes also accept a signed-in Google session, which the console uses.
 `POST /ingest-json` requires `RAG_API_TOKEN` specifically (not the MCP token, unless they are the same value). Tokens are compared in constant time and are never logged.
