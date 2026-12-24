@@ -61,8 +61,9 @@ _TEXT_PAIR_RE = re.compile(
     r"(?<![\d.])(-?\d{1,3}\.\d+)(?!\.?\d)\s*[,;/\s]\s*(-?\d{1,3}\.\d+)(?!\.?\d)"
 )
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?")
-# How far after a label the pair may start.
+# How far after a label the pair may start, and room for the pair itself.
 _LABEL_WINDOW_CHARS = 80
+_PAIR_MAX_CHARS = 60
 
 GeoPrecision = Literal["municipality", "cast_obce", "street", "building"]
 GeoConfidenceLevel = Literal["high", "medium", "low"]
@@ -347,7 +348,9 @@ def _is_coord_label(key: str) -> bool:
 def _labeled_pairs(folded: str) -> Iterator[tuple[float, float]]:
     """Yield each decimal pair that starts shortly after a coordinate label."""
     for label in _LABEL_RE.finditer(folded):
-        match = _TEXT_PAIR_RE.search(folded, label.end())
+        # Bounded so a long document with many labels is not rescanned per label.
+        end = label.end() + _LABEL_WINDOW_CHARS + _PAIR_MAX_CHARS
+        match = _TEXT_PAIR_RE.search(folded, label.end(), end)
         if not match or match.start() - label.end() > _LABEL_WINDOW_CHARS:
             continue
         pair = _pair_from_numbers(
