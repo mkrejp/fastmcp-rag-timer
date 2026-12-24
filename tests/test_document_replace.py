@@ -25,6 +25,17 @@ from rag.document_replace import (
 from rag.geo_index import refine_geo
 from rag.ingest import content_sha256, ingest_bytes, stable_point_id
 from rag.processing import chunk_page_segments, split_page_markers
+from rag.publish.diff import (
+    build_file_diff,
+    catalog_fingerprint,
+    content_catalog_fingerprint,
+)
+from rag.publish.qdrant_sync import (
+    apply_qdrant_release_with_client,
+    export_points_for_docs,
+    open_qdrant_for_sync,
+    upsert_point_records,
+)
 from rag.storage import RagStorage
 from rag.vectorstore import denormalize_knowledge_localities, upsert_locality_links
 from tests.conftest import AUTH_HEADERS, patched_embeddings
@@ -1031,6 +1042,66 @@ def test_replace_same_pdf_text_repairs_lost_pages_once(
     pages = {(p.payload or {})["page_number"] for p in _chunks(qdrant_client, doc_id)}
     assert pages == {0, 1, 2}
     assert put()["status"] == "unchanged"
+
+
+@pytest.mark.parametrize("blank", ["", "\n"], ids=["same-text", "extra-blank-line"])
+def test_page_repair_replaces_reader_chunks(
+    rag_storage: RagStorage,
+    qdrant_client: QdrantClient,
+    fake_embed: Callable[[str], list[float]],
+    tmp_path: Path,
+    blank: str,
+) -> None:
+    """Re-chunked text must replace the reader's points, not only its files."""
+    doc_id = _ingest_pdf(rag_storage, qdrant_client, fake_embed)
+
+    def put(content: str) -> dict[str, Any]:
+        """Replace the document text on the writer."""
+        return replace_document_content(
+            storage=rag_storage,
+            qdrant=qdrant_client,
+            collection_name=COLLECTION,
+            doc_id=doc_id,
+            content=content,
+            reason="clean OCR",
+            embed_fn=fake_embed,
+        )
+
+    with patch("rag.document_replace.split_page_markers", return_value=[]):
+        put(_marked_pages(3))
+    old_ids = {str(point.id) for point in _chunks(qdrant_client, doc_id)}
+    reader = open_qdrant_for_sync(tmp_path / "reader-qdrant")
+    try:
+        records, _ids = export_points_for_docs(qdrant_client, [doc_id])
+        upsert_point_records(reader, records)
+        reader_catalog = catalog_fingerprint(rag_storage)
+        reader_content = content_catalog_fingerprint(rag_storage)
+
+        marker = "\n===== PAGE 2"
+        content = _marked_pages(3).replace(marker, blank + marker)
+        assert put(content)["status"] == "replaced"
+        delta = build_file_diff(
+            rag_storage,
+            parent_release_id="r0",
+            reader_catalog=reader_catalog,
+            reader_content_catalog=reader_content,
+        )
+        assert delta.catalog_doc_ids_upserted == [doc_id]
+        assert delta.catalog_doc_ids_metadata_only == []
+        records, _ids = export_points_for_docs(qdrant_client, [doc_id])
+        apply_qdrant_release_with_client(
+            reader,
+            upsert_doc_ids=delta.catalog_doc_ids_upserted,
+            delete_doc_ids=[],
+            metadata_only_doc_ids=delta.catalog_doc_ids_metadata_only,
+            records=records,
+        )
+        chunks = _chunks(reader, doc_id)
+        assert {(p.payload or {})["page_number"] for p in chunks} == {0, 1, 2}
+        assert old_ids.isdisjoint(str(point.id) for point in chunks)
+        assert all("===== PAGE" not in (p.payload or {})["text"] for p in chunks)
+    finally:
+        reader.close()
 
 
 def test_page_markers_split_long_pages_and_reject_bad_order() -> None:

@@ -59,6 +59,7 @@ from rag.processing import (
     process_document,
     split_page_markers,
 )
+from rag.publish.diff import CHUNKS_CONTENT_FINGERPRINT_KEY, canonical_json_digest
 from rag.qdrant_backend import upsert_points_batched
 from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import DocumentMeta, RagStorage, utc_now_iso
@@ -621,6 +622,7 @@ def _preserved_payload(
     smeared onto the new generation.
     """
     fields = chunk_payload_fields(meta.extra)
+    fields.pop(CHUNKS_CONTENT_FINGERPRINT_KEY, None)
     shared, dropped = _shared_chunk_fields(existing_chunks)
     for key, value in shared.items():
         fields.setdefault(key, value)
@@ -690,14 +692,23 @@ def _commit_processed(
     overwrite_original: bool,
     content: str,
 ) -> None:
-    """Write processed fulltext/chunks/meta (and text originals) for the doc."""
+    """Write processed fulltext/chunks/meta (and text originals) for the doc.
+
+    When the text digest is unchanged, a digest of the chunks is stored too.
+    Without it Diff Push would see a metadata-only change and the reader would
+    keep its old chunk points.
+    """
     dest = storage.processed_doc_dir(meta.doc_id)
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "fulltext.txt").write_text(fulltext, encoding="utf-8")
     storage.write_chunks(meta.doc_id, chunks)
+    extra = dict(meta.extra)
+    if meta.sha256 == new_hash:
+        extra[CHUNKS_CONTENT_FINGERPRINT_KEY] = canonical_json_digest(chunks)
+    else:
+        extra.pop(CHUNKS_CONTENT_FINGERPRINT_KEY, None)
     meta.sha256 = new_hash
     meta.chunk_count = len(chunks)
-    extra = dict(meta.extra)
     extra["content_hash"] = new_hash
     extra["updated_at"] = updated_at
     meta.extra = extra
