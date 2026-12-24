@@ -323,7 +323,10 @@ are updated in place. **`locality_links` rows are not deleted**; the response in
 `affected_locality_links`. Those links still point at ingest-time chunk UUIDs, so they need a
 later re-link. After replace, live chunk IDs are `uuid5(doc_id:g{generation}:{chunk_index})` and
 no longer equal `stable_point_id(doc_id, chunk_index)`. PDF originals stay on disk; this endpoint
-replaces extracted/indexed text, not PDF bytes. Text and successfully parsed JSON originals are
+replaces extracted/indexed text, not PDF bytes. For a PDF, OCR page marker lines
+(`===== PAGE 12 ... =====` or `----- PAGE 12 ... -----`, 1-based PDF page, strictly increasing) set
+each chunk's `page_number`; the marker lines stay in the full text but not in the chunks. Without
+usable markers every chunk gets page 0, so check `pages_indexed` in the `dry_run` response first. Text and successfully parsed JSON originals are
 overwritten to match the new content.
 
 Replace, restore, `PATCH /documents/{doc_id}/metadata`, and `DELETE /documents/{doc_id}` share a
@@ -334,7 +337,8 @@ replicated.
 Required: same Bearer (or Google session) as `POST /upload` / `DELETE`, and a non-empty `reason`
 (JSON body or query param). `dry_run=true` returns old/new hashes, chunk counts, `next_version`,
 `dropped_chunk_fields`, and `affected_locality_links` without writing. Identical content returns
-`{"status":"unchanged",...}` and does not create a version. Unknown `doc_id`: **404**. Missing
+`{"status":"unchanged",...}` and does not create a version, unless it is marked PDF text whose
+pages differ from the indexed ones: then the chunks are rebuilt with the right pages. Unknown `doc_id`: **404**. Missing
 reason: **400**. Missing/invalid token: **401**.
 
 ```bash
