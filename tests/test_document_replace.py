@@ -25,6 +25,11 @@ from rag.document_replace import (
 from rag.geo_index import refine_geo
 from rag.ingest import content_sha256, ingest_bytes, stable_point_id
 from rag.processing import chunk_page_segments, split_page_markers
+from rag.publish.diff import (
+    build_file_diff,
+    catalog_fingerprint,
+    content_catalog_fingerprint,
+)
 from rag.storage import RagStorage
 from rag.vectorstore import denormalize_knowledge_localities, upsert_locality_links
 from tests.conftest import AUTH_HEADERS, patched_embeddings
@@ -1026,10 +1031,21 @@ def test_replace_same_pdf_text_repairs_lost_pages_once(
         put()
     pages = {(p.payload or {})["page_number"] for p in _chunks(qdrant_client, doc_id)}
     assert pages == {0}
+    reader_catalog = catalog_fingerprint(rag_storage)
+    reader_content = content_catalog_fingerprint(rag_storage)
 
     assert put()["status"] == "replaced"
     pages = {(p.payload or {})["page_number"] for p in _chunks(qdrant_client, doc_id)}
     assert pages == {0, 1, 2}
+    # The text hash is unchanged, but the reader still needs the new points.
+    delta = build_file_diff(
+        rag_storage,
+        parent_release_id="r0",
+        reader_catalog=reader_catalog,
+        reader_content_catalog=reader_content,
+    )
+    assert delta.catalog_doc_ids_upserted == [doc_id]
+    assert delta.catalog_doc_ids_metadata_only == []
     assert put()["status"] == "unchanged"
 
 

@@ -44,6 +44,9 @@ _FINGERPRINT_TRANSIENT_EXTRA_KEYS = frozenset({"ingest_error"})
 FIGURES_METADATA_FINGERPRINT_KEY = "figures_metadata_fingerprint"
 # Persisted on ``meta.extra`` after ``reindex_figures`` (catalog + content).
 FIGURES_CONTENT_FINGERPRINT_KEY = "figures_content_fingerprint"
+# Persisted on ``meta.extra`` after a text replace (catalog + content). Needed
+# because the same text can be re-chunked, e.g. to repair page numbers.
+CHUNKS_CONTENT_FINGERPRINT_KEY = "chunks_content_fingerprint"
 
 # Document-level fields stored on ``meta.json`` (not only ``extra``) that affect
 # reader catalog parity and search filters.
@@ -182,15 +185,16 @@ def document_content_fingerprint(meta: DocumentMeta) -> str:
 
     Used with the reader ``documents_content`` catalog map to detect
     metadata-only drift without re-shipping embedding vectors. Optional
-    ``figures_content_fingerprint`` is included only when present so a
-    figure reindex is a full upsert; metadata-only patches omit it.
+    ``figures_content_fingerprint`` and ``chunks_content_fingerprint`` are
+    included only when present so a figure reindex or a re-chunk of unchanged
+    text is a full upsert; metadata-only patches leave them alone.
     """
     sha = str(meta.sha256 or "")
     payload: dict[str, Any] = {"sha256": sha}
     extra = meta.extra if isinstance(meta.extra, Mapping) else {}
-    figures_fp = extra.get(FIGURES_CONTENT_FINGERPRINT_KEY)
-    if figures_fp:
-        payload[FIGURES_CONTENT_FINGERPRINT_KEY] = figures_fp
+    for key in (FIGURES_CONTENT_FINGERPRINT_KEY, CHUNKS_CONTENT_FINGERPRINT_KEY):
+        if extra.get(key):
+            payload[key] = extra[key]
     return canonical_json_digest(payload)
 
 

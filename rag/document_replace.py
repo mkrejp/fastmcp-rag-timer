@@ -59,6 +59,7 @@ from rag.processing import (
     process_document,
     split_page_markers,
 )
+from rag.publish.diff import CHUNKS_CONTENT_FINGERPRINT_KEY, canonical_json_digest
 from rag.qdrant_backend import upsert_points_batched
 from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import DocumentMeta, RagStorage, utc_now_iso
@@ -700,6 +701,7 @@ def _commit_processed(
     extra = dict(meta.extra)
     extra["content_hash"] = new_hash
     extra["updated_at"] = updated_at
+    extra[CHUNKS_CONTENT_FINGERPRINT_KEY] = canonical_json_digest(chunks)
     meta.extra = extra
     storage.write_meta(meta)
     if overwrite_original:
