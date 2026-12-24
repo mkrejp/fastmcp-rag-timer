@@ -12,13 +12,18 @@ Aliases: `APP_MODE` or `RAG_APP_MODE`. Shortcuts: `readonly`→reader, `ingest`�
 
 ## Decided topology (2026-11-18)
 
-**Warm reader + cold ingester.**
+**Sleeping reader (wakes on request) + cold ingester.** Reader sleep confirmed by Marek on 2026-12-24 to save cost.
 
 | Piece | Where (now) | State | Notes |
 | --- | --- | --- | --- |
-| Reader | **Railway** | Always running (warm) | Public read/MCP; ~4 GB+ plan with Novita query; custom domain when cut over |
+| Reader | **Railway** | Sleeps when idle; wake up to 3 min; warmup 3 min | Public read/MCP; ~4 GB+ plan with Novita query; custom domain when cut over |
 | Ingester | **Railway** | **Stopped** most of the time (cold) | Start only to ingest → publish → apply on reader → stop again; volume kept |
 | Hetzner / Coolify | — | **Deferred** | No VPS, no Coolify apps, no Hostinger DNS until Marek calls the system stable / release-ready |
+
+**Reader warmup (3 min).** The live reader `00002` runs with Railway `sleepApplication=true`.
+After a first failed request (timeout, refused connection, 502/503), retry quietly every
+30-60 s for up to 180 s. If it still fails, report "failed after 3 min of retries since HH:MM".
+Do not send keep-alive pings: they stop the reader from sleeping and cost money.
 
 Coolify/VPS contract below stays valid for later migration; **do not** provision it yet.
 
@@ -78,7 +83,7 @@ Same images and env contract as Coolify; two Railway services, **two volumes** (
 
 | Service | Image | `APP_MODE` | Domain (when configured) | Runtime |
 | --- | --- | --- | --- | --- |
-| Reader | `Dockerfile.reader` | `reader` | `art-nouveau-rag.animarium.ai` (live) | Always on |
+| Reader | `Dockerfile.reader` | `reader` | `art-nouveau-rag.animarium.ai` (live) | Sleeps when idle; wake up to 3 min; warmup 3 min |
 | Ingester | `Dockerfile.ingester` | `ingester` | `art-nouveau-rag-ingest.animarium.ai` (live) | Start on demand, then stop |
 
 Volume each: mount at `/data`, `RAG_DATA_ROOT=/data/rag`. Observed size ~**39 GB** per full copy → plan **≥ 50–60 GB** volume capacity on the reader (smallest sensible: enough for current seed + ~20% headroom; do not shrink below used bytes).
@@ -105,7 +110,7 @@ Volumes are independent. There is **no** shared live Qdrant between services. Ve
 
 #### Happy path: live diff push (Option A)
 
-After a successful ingest batch, the **ingester** pushes a delta to the warm **reader** over an authenticated sync API. Apply runs **in-process** on the reader using the already-open `QdrantClient` (never open a second `QdrantClient(path=)` beside the app).
+After a successful ingest batch, the **ingester** pushes a delta to the **reader** (which may be asleep: allow 3 min for it to wake) over an authenticated sync API. Apply runs **in-process** on the reader using the already-open `QdrantClient` (never open a second `QdrantClient(path=)` beside the app).
 
 | Piece | Detail |
 | --- | --- |
@@ -263,7 +268,7 @@ CLI stop-apply sequence (DR only):
 5. For the cold ingester, finish with `railway down --service <ingester> --yes`
    (volume stays attached and billed).
 
-Caveat: volume services take cutover downtime on every deploy, so the **warm reader
+Caveat: volume services take cutover downtime on every deploy, so the **reader
 is down for the whole sleep window**. Keep that window short.
 
 **Alternatives (ranked):**
@@ -271,7 +276,7 @@ is down for the whole sleep window**. Keep that window short.
 | Rank | Approach | When |
 | --- | --- | --- |
 | 2 | One-shot start command = the script; restart policy not Always | Ingester publish when inputs already on `/data` |
-| 3 | Cron service (`railway cron run`) with volume | Not on the warm reader |
+| 3 | Cron service (`railway cron run`) with volume | Not on the live reader |
 | 4 | Detach/attach volume to a temporary ops service | Same region; original service loses the volume |
 | 5 | Backups/restore | Recovery only; manual backup cap is 50% of volume size |
 
@@ -283,7 +288,7 @@ is down for the whole sleep window**. Keep that window short.
 3. Copy the release dir to the reader (`scp` via `ssh.railway.com`, or
    `railway volume files` download/upload through local disk).
 4. On reader: run `rag-apply-release.sh`.
-5. Restore reader start command + healthcheck → redeploy (warm again).
+5. Restore reader start command + healthcheck → redeploy (serving again).
 6. `railway down` the ingester (cold).
 
 First-time seed (or disaster recovery): stop source → copy entire `/data/rag`
