@@ -57,6 +57,16 @@ def _reset_ingest_gate() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _reset_fulltext_read_gate() -> Iterator[None]:
+    """Keep the process-wide full-text read semaphore isolated across tests."""
+    from rag.read_lock import reset_fulltext_read_gate
+
+    reset_fulltext_read_gate()
+    yield
+    reset_fulltext_read_gate()
+
+
+@pytest.fixture(autouse=True)
 def _mcp_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """Configure the bearer token for /mcp and embedding routes."""
     monkeypatch.setenv("MCP_API_TOKEN", TEST_MCP_TOKEN)

@@ -16,7 +16,7 @@ Aliases: `APP_MODE` or `RAG_APP_MODE`. Shortcuts: `readonly`→reader, `ingest`�
 
 | Piece | Where (now) | State | Notes |
 | --- | --- | --- | --- |
-| Reader | **Railway** | Sleeps when idle; wake up to 3 min; warmup 3 min | Public read/MCP; ~4 GB+ plan with Novita query; custom domain when cut over |
+| Reader | **Railway** | Sleeps when idle; allow 3 min to wake | Public read/MCP; ~4 GB+ plan with Novita query; custom domain when cut over. Marek 2026-12-24: keep Railway `sleepApplication` ON; warmup 3 min; no env change. |
 | Ingester | **Railway** | **Stopped** most of the time (cold) | Start only to ingest → publish → apply on reader → stop again; volume kept |
 | Hetzner / Coolify | — | **Deferred** | No VPS, no Coolify apps, no Hostinger DNS until Marek calls the system stable / release-ready |
 
@@ -24,6 +24,8 @@ Aliases: `APP_MODE` or `RAG_APP_MODE`. Shortcuts: `readonly`→reader, `ingest`�
 After a first failed request (timeout, refused connection, 502/503), retry quietly every
 30-60 s for up to 180 s. If it still fails, report "failed after 3 min of retries since HH:MM".
 Do not send keep-alive pings: they stop the reader from sleeping and cost money.
+
+**Reader heavy reads.** `list_documents`, `get_document_text` and `get_document_chunks` share `RAG_FULLTEXT_READ_CONCURRENCY` (default 1, at most 8) and log `duration_ms`/`response_bytes`. A read keeps its slot until its thread ends, even if cancelled. At most 64 queue, without a thread, each for `RAG_FULLTEXT_READ_WAIT_SEC` (default 30, at most 300). `/health` reports `latency_ms`.
 
 Coolify/VPS contract below stays valid for later migration; **do not** provision it yet.
 
@@ -387,6 +389,7 @@ Public hostname: **`art-nouveau-rag.animarium.ai`** → Coolify reader. Ingester
 | --- | --- | --- | --- |
 | `MCP_API_TOKEN` | **yes** (or `RAG_API_TOKEN`) | **yes** | Preferred Bearer for `/mcp` + embed REST |
 | `MCP_READ_TOKEN` | optional | **yes** | Read-only Bearer for `/mcp` only (not HTTP writes, not sync) |
+| `RAG_LOAD_TOKEN` | optional | **yes** | load-only Bearer for the ingester: `/upload`, chunked upload and document reads. Cannot change or delete stored documents (403) |
 | `RAG_API_TOKEN` | **yes** if MCP unset | **yes** | `POST /ingest-json`; MCP fallback |
 | `RAG_SYNC_TOKEN` | **yes** for live push | **yes** | Bearer for reader `/sync/v1/*` (not MCP); unset → 404 |
 | `RAG_SYNC_TOKEN_PREVIOUS` | optional (rotation) | **yes** | Previous sync Bearer |
@@ -483,6 +486,7 @@ Compact index; full sync env tables are in §(b) and Coolify §4 above.
 | `BGE_M3_NOVITA_API_KEY` | when query=novita | when ingest/query=novita | as configured |
 | `MCP_API_TOKEN` / `RAG_API_TOKEN` | MCP + optional Google UI | ingest + MCP writes | both |
 | `MCP_READ_TOKEN` | optional read-only `/mcp` | optional read-only `/mcp` | optional |
+| `RAG_LOAD_TOKEN` | leave unset | optional load-only uploads | optional |
 | `RAG_ENFORCE_NODE_ROLE` | implicit (always on) | optional extra guard | optional |
 | `PUBLIC_BASE_URL` / `MCP_ALLOWED_HOSTS` | reader hostname | ingester hostname | service URL |
 | `FIGURE_SUMMARY_LLM` | `off` (no PDF ingest) | `off` unless Marek enables `novita` or `openrouter` | `off` |

@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 from typing import TYPE_CHECKING
 
+import pymupdf as fitz
 import pytest
 
-from rag.config import resolve_figure_min_area_ratio
+from rag.config import (
+    resolve_figure_image_format,
+    resolve_figure_jpeg_quality,
+    resolve_figure_min_area_ratio,
+)
 from rag.payloads import build_figure_content_summary
 from rag.pdf_figures import (
     collect_raw_placements,
     compute_verification,
+    encode_figure,
     iterate_figure_records,
     merge_placements,
 )
@@ -161,3 +169,61 @@ def test_ocr_on_rendered_figure(monkeypatch: MonkeyPatch) -> None:
     payload = figures[0].payload
     raw = (payload.get("ocr_text_raw") or "").upper()
     assert "HOSTINEC" in raw or "LIPY" in raw
+
+
+def _noisy_pix() -> fitz.Pixmap:
+    """A photo-like clip: PNG cannot compress noise, JPEG can."""
+    return fitz.Pixmap(fitz.csRGB, 200, 200, os.urandom(200 * 200 * 3), False)
+
+
+def test_figure_clips_stay_png_by_default(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.delenv("FIGURE_IMAGE_FORMAT", raising=False)
+    assert resolve_figure_image_format() == "png"
+    data, extension = encode_figure(_noisy_pix(), "png", 80)
+    assert extension == ".png" and data.startswith(b"\x89PNG")
+
+
+def test_jpeg_is_used_only_when_it_is_smaller() -> None:
+    noisy = _noisy_pix()
+    data, extension = encode_figure(noisy, "jpeg", 80)
+    assert extension == ".jpg" and data.startswith(b"\xff\xd8")
+    assert len(data) < len(noisy.tobytes("png"))
+    blank = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 200, 200), False)
+    blank.clear_with(255)
+    assert encode_figure(blank, "jpeg", 80)[1] == ".png"
+
+
+def test_figure_format_settings(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("FIGURE_IMAGE_FORMAT", " JPEG ")
+    assert resolve_figure_image_format() == "jpeg"
+    monkeypatch.setenv("FIGURE_IMAGE_FORMAT", "webp")
+    with pytest.raises(ValueError, match="png or jpeg"):
+        resolve_figure_image_format()
+    for raw, quality in (("", 80), ("10", 40), ("100", 95), ("70", 70)):
+        monkeypatch.setenv("FIGURE_JPEG_QUALITY", raw)
+        assert resolve_figure_jpeg_quality() == quality
+
+
+@pytest.mark.parametrize("image_format", ["png", "jpeg"])
+def test_figure_record_names_the_file_it_holds(
+    monkeypatch: MonkeyPatch, image_format: str
+) -> None:
+    monkeypatch.setenv("FIGURE_IMAGE_FORMAT", image_format)
+    pdf = build_figure_caption_pdf()
+    _full, chunks = process_document("book.pdf", pdf)
+    [figure] = list(
+        iterate_figure_records(
+            pdf,
+            doc_id="doc-1",
+            parent_document="book.pdf",
+            doc_sha256="abc" * 21,
+            chunks=chunks,
+        )
+    )
+    image_id = figure.payload["image_id"]
+    assert figure.payload["file_path"].endswith(f"{image_id}{figure.extension}")
+    assert hashlib.sha256(figure.image_bytes).hexdigest().startswith(image_id)
+    magic = {".png": b"\x89PNG", ".jpg": b"\xff\xd8"}[figure.extension]
+    assert figure.image_bytes.startswith(magic)
+    if image_format == "png":
+        assert figure.extension == ".png"

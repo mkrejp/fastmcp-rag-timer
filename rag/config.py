@@ -382,6 +382,17 @@ def resolve_mcp_read_token() -> str | None:
     return value or None
 
 
+def resolve_load_token() -> str | None:
+    """Optional load-only Bearer (``RAG_LOAD_TOKEN``) for an agent that adds documents.
+
+    Authorizes ``POST /upload``, the chunked upload routes and the read routes. It
+    never authorizes a change or delete of a stored document. ``/mcp`` treats it as
+    read-only. Callers must never log the return value.
+    """
+    value = (os.getenv("RAG_LOAD_TOKEN") or "").strip()
+    return value or None
+
+
 def resolve_sync_token() -> str | None:
     """Bearer token for reader live sync API (``RAG_SYNC_TOKEN``).
 
@@ -506,6 +517,24 @@ def resolve_figure_min_area_ratio() -> float:
 def resolve_figure_render_dpi() -> int:
     """DPI for figure clip renders stored on disk and CLIP (default 200)."""
     return _positive_int_env("FIGURE_RENDER_DPI", 200)
+
+
+def resolve_figure_image_format() -> str:
+    """Return how figure clips are stored: ``png`` (default) or ``jpeg``.
+
+    ``FIGURE_IMAGE_FORMAT=jpeg`` keeps the smaller of both files. The image id is
+    a hash of the file, so reindexing a document in the other format changes the
+    ids of its figures.
+    """
+    raw = os.getenv("FIGURE_IMAGE_FORMAT", "png").strip().lower() or "png"
+    if raw not in {"png", "jpeg"}:
+        raise ValueError("FIGURE_IMAGE_FORMAT must be png or jpeg")
+    return raw
+
+
+def resolve_figure_jpeg_quality() -> int:
+    """JPEG quality for stored figure clips, 40 to 95 (default 80)."""
+    return max(40, min(95, _positive_int_env("FIGURE_JPEG_QUALITY", 80)))
 
 
 def resolve_figure_ocr_dpi() -> int:

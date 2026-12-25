@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import time
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 import anyio
@@ -30,7 +32,7 @@ from rag.figure_index import list_image_records as scroll_image_records
 from rag.figure_index import reindex_figures_for_doc
 from rag.figure_index import verify_image_record as apply_verify_image_record
 from rag.figure_metadata import FigureMetadataError, patch_figures_metadata
-from rag.geo_index import document_geo_fallback
+from rag.geo_index import document_geo_fallback, enrich_document_chunks
 from rag.geo_index import list_geo_refinements as list_geo_refinement_records
 from rag.geo_index import refine_geo as apply_refine_geo
 from rag.geo_index import refine_geo_batch as apply_refine_geo_batch
@@ -45,6 +47,7 @@ from rag.image_delivery import (
     MISSING_IMAGE_FILE_MESSAGE,
     UNKNOWN_IMAGE_ID_MESSAGE,
     locate_global_image,
+    mime_for_image_path,
     resolve_image_delivery,
 )
 from rag.image_embed import embed_image_query, image_embedding_enabled
@@ -63,6 +66,7 @@ from rag.payloads import ImageRecordPayloadError, LocalityLinkPayloadError
 from rag.pdf_pages import get_page_highlights as compute_page_highlights
 from rag.processing import is_supported_filename
 from rag.provenance_meta import attach_image_api_fields, build_image_delivery_urls
+from rag.read_lock import FulltextReadBusyError, fulltext_read_busy_body, run_heavy_read
 from rag.search_context import (
     build_document_context,
     enrich_knowledge_hit,
@@ -255,6 +259,23 @@ def _record_mcp(
     )
 
 
+def _log_mcp_tool(
+    tool: str,
+    *,
+    duration_ms: float,
+    response_bytes: int,
+    ok: bool,
+) -> None:
+    """Emit one line with tool name, duration and response size."""
+    logger.info(
+        "MCP tool=%s duration_ms=%.1f response_bytes=%d ok=%s",
+        tool,
+        duration_ms,
+        response_bytes,
+        str(ok).lower(),
+    )
+
+
 def _run_mcp_tool(
     tool: str,
     *,
@@ -263,6 +284,7 @@ def _run_mcp_tool(
     fn: Callable[[], str],
 ) -> str:
     """Execute an MCP tool body with accounting and optional embedding source."""
+    started = time.perf_counter()
     blocked = mcp_write_blocked_message(tool)
     if blocked is not None:
         _record_mcp(
@@ -272,13 +294,22 @@ def _run_mcp_tool(
             response_chars=len(blocked),
             error=blocked,
         )
+        _log_mcp_tool(
+            tool,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            response_bytes=len(blocked.encode("utf-8")),
+            ok=False,
+        )
         return blocked
     try:
-        if source is None:
-            result = fn()
-        else:
+
+        def _invoke() -> str:
+            if source is None:
+                return fn()
             with accounting_source(source):
-                result = fn()
+                return fn()
+
+        result = _invoke()
         ok = not result.startswith("Error ")
         _record_mcp(
             tool=tool,
@@ -286,6 +317,12 @@ def _run_mcp_tool(
             request_chars=request_chars,
             response_chars=len(result),
             error=None if ok else result,
+        )
+        _log_mcp_tool(
+            tool,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            response_bytes=len(result.encode("utf-8")),
+            ok=ok,
         )
         return result
     except IngestBusyError as exc:
@@ -297,6 +334,12 @@ def _run_mcp_tool(
             response_chars=len(payload),
             error=payload,
         )
+        _log_mcp_tool(
+            tool,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            response_bytes=len(payload.encode("utf-8")),
+            ok=False,
+        )
         return payload
     except Exception as exc:  # noqa: BLE001 - return tool-visible error text
         message = f"Error executing {tool}: {exc}"
@@ -307,7 +350,43 @@ def _run_mcp_tool(
             response_chars=len(message),
             error=str(exc),
         )
+        _log_mcp_tool(
+            tool,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            response_bytes=len(message.encode("utf-8")),
+            ok=False,
+        )
         return message
+
+
+async def _run_heavy_read(
+    tool: str,
+    *,
+    request_chars: int,
+    fn: Callable[[], str],
+) -> str:
+    """Run a heavy read tool off the event loop, behind the shared read gate."""
+    started = time.perf_counter()
+    try:
+        return await run_heavy_read(
+            lambda: _run_mcp_tool(tool, request_chars=request_chars, source=None, fn=fn)
+        )
+    except FulltextReadBusyError as exc:
+        payload = json.dumps(fulltext_read_busy_body(exc), ensure_ascii=False)
+        _record_mcp(
+            tool=tool,
+            ok=False,
+            request_chars=request_chars,
+            response_chars=len(payload),
+            error=payload,
+        )
+        _log_mcp_tool(
+            tool,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            response_bytes=len(payload.encode("utf-8")),
+            ok=False,
+        )
+        return payload
 
 
 def _image_public_url(
@@ -367,7 +446,7 @@ def _figure_item_with_url(
         "sha256": str(payload.get("image_sha256") or ""),
         "file_path": str(payload.get("file_path") or ""),
         "page_number": payload.get("page_number"),
-        "mime": "image/png",
+        "mime": mime_for_image_path(Path(str(payload.get("file_path") or ""))),
         "ocr_text": payload.get("ocr_text") or None,
         "ocr_confidence": payload.get("ocr_confidence"),
         "source_type": "pdf_figure",
@@ -423,11 +502,13 @@ def register_mcp_tools(
         return decorator
 
     @mcp.tool()
-    def list_documents(since: str = "") -> str:
+    async def list_documents(since: str = "") -> str:
         """List documents stored in the persistent RAG catalog.
 
         Optional ``since`` is an ISO-8601 timestamp compared to
         ``uploaded_at`` (inclusive). Empty ``since`` returns the full catalog.
+        Serialized with other heavy reads (default concurrency 1) off the
+        event loop so ``/health`` stays responsive.
         """
 
         def _body() -> str:
@@ -440,16 +521,17 @@ def register_mcp_tools(
                 return "No documents stored."
             return json.dumps(docs, ensure_ascii=False, indent=2)
 
-        return _run_mcp_tool(
-            "list_documents",
-            request_chars=len(since),
-            source=None,
-            fn=_body,
+        return await _run_heavy_read(
+            "list_documents", request_chars=len(since), fn=_body
         )
 
     @mcp.tool()
-    def get_document_text(doc_id: str) -> str:
-        """Return processed full text for a document id (fast disk read)."""
+    async def get_document_text(doc_id: str) -> str:
+        """Return processed full text for a document id (fast disk read).
+
+        Serialized with other heavy reads (default concurrency 1) off the
+        event loop so ``/health`` stays responsive on large documents.
+        """
 
         def _body() -> str:
             text = storage.read_fulltext(doc_id)
@@ -457,37 +539,28 @@ def register_mcp_tools(
                 return f"Document not found: {doc_id}"
             return text
 
-        return _run_mcp_tool(
-            "get_document_text",
-            request_chars=len(doc_id),
-            source=None,
-            fn=_body,
+        return await _run_heavy_read(
+            "get_document_text", request_chars=len(doc_id), fn=_body
         )
 
     @mcp.tool()
-    def get_document_chunks(doc_id: str) -> str:
-        """Return processed chunks JSON for a document id."""
+    async def get_document_chunks(doc_id: str) -> str:
+        """Return processed chunks JSON for a document id.
+
+        Document-level coordinates are computed once (fulltext is not
+        re-scanned per chunk). Serialized with other heavy reads and run
+        off the event loop so ``/health`` stays responsive on large documents.
+        """
 
         def _body() -> str:
             chunks = storage.read_chunks(doc_id)
             if chunks is None:
                 return f"Document chunks not found: {doc_id}"
-            fallback = document_geo_fallback(storage, doc_id)
-            items: list[Any] = []
-            for chunk in chunks:
-                if not isinstance(chunk, dict):
-                    items.append(chunk)
-                    continue
-                item = attach_preferred_geo(dict(chunk), fallback=fallback)
-                attach_source_url_and_page(item, chunk, document_fallback=fallback)
-                items.append(item)
+            items = enrich_document_chunks(storage, doc_id, chunks)
             return json.dumps(items, ensure_ascii=False, indent=2)
 
-        return _run_mcp_tool(
-            "get_document_chunks",
-            request_chars=len(doc_id),
-            source=None,
-            fn=_body,
+        return await _run_heavy_read(
+            "get_document_chunks", request_chars=len(doc_id), fn=_body
         )
 
     @mcp.tool()

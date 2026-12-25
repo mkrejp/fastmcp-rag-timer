@@ -78,7 +78,7 @@ def write_local_mode_store(
             if include_placeholder_image and index == 0:
                 named[IMAGE_VECTOR_NAME] = [1.0] * IMAGE_EMBEDDING_DIM
             elif include_real_image and index == 1:
-                named[IMAGE_VECTOR_NAME] = [0.0] * (IMAGE_EMBEDDING_DIM - 1) + [0.5]
+                named[IMAGE_VECTOR_NAME] = [0.0] * (IMAGE_EMBEDDING_DIM - 1) + [1.0]
             points.append(
                 PointStruct(
                     id=_point_id(index),
@@ -139,7 +139,7 @@ def test_placeholder_image_vector_is_dropped(tmp_path: Path) -> None:
     assert IMAGE_VECTOR_NAME not in by_id[_point_id(0)]["vector"]
     assert IMAGE_VECTOR_NAME not in by_id[_point_id(2)]["vector"]
     real = by_id[_point_id(1)]["vector"][IMAGE_VECTOR_NAME]
-    assert real[-1] == pytest.approx(0.5)
+    assert real[-1] == pytest.approx(1.0)
     assert len(real) == IMAGE_EMBEDDING_DIM
 
 
