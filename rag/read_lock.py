@@ -16,13 +16,17 @@ so large JSON serialisation cannot stampede the reader. ``/health`` reports
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from threading import BoundedSemaphore, Lock
 from typing import Any
 
+import anyio
+
 DEFAULT_FULLTEXT_READ_CONCURRENCY = 1
 DEFAULT_FULLTEXT_READ_WAIT_SEC = 30.0
+_POLL_SEC = 0.05
 
 _state_lock = Lock()
 _in_flight = 0
@@ -126,26 +130,19 @@ def _semaphore_for(limit: int) -> BoundedSemaphore:
         return _semaphore
 
 
-@contextmanager
-def fulltext_read_slot() -> Iterator[None]:
-    """Hold one full-text read slot until the ``with`` block exits.
+def _busy_error(wait: float | None) -> FulltextReadBusyError:
+    """Build the busy error with a retry hint derived from ``wait``."""
+    if wait is not None and wait > 0:
+        retry_after = max(1, int(wait))
+    else:
+        retry_after = int(DEFAULT_FULLTEXT_READ_WAIT_SEC)
+    return FulltextReadBusyError("fulltext read busy", retry_after=retry_after)
 
-    Raises:
-        FulltextReadBusyError: When ``RAG_FULLTEXT_READ_WAIT_SEC`` expires.
-    """
+
+@contextmanager
+def _held(semaphore: BoundedSemaphore) -> Iterator[None]:
+    """Count an already acquired slot and release it on exit."""
     global _in_flight
-    limit = resolve_fulltext_read_concurrency()
-    wait = resolve_fulltext_read_wait_sec()
-    semaphore = _semaphore_for(limit)
-    acquired = semaphore.acquire(timeout=wait)
-    if not acquired:
-        if wait is None:
-            retry_after = int(DEFAULT_FULLTEXT_READ_WAIT_SEC)
-        elif wait > 0:
-            retry_after = max(1, int(wait))
-        else:
-            retry_after = int(DEFAULT_FULLTEXT_READ_WAIT_SEC)
-        raise FulltextReadBusyError("fulltext read busy", retry_after=retry_after)
     with _state_lock:
         _in_flight += 1
     try:
@@ -154,3 +151,43 @@ def fulltext_read_slot() -> Iterator[None]:
         with _state_lock:
             _in_flight = max(0, _in_flight - 1)
         semaphore.release()
+
+
+@contextmanager
+def fulltext_read_slot() -> Iterator[None]:
+    """Hold one full-text read slot until the ``with`` block exits.
+
+    Blocks the calling thread while waiting; request handlers use
+    ``async_fulltext_read_slot`` instead.
+
+    Raises:
+        FulltextReadBusyError: When ``RAG_FULLTEXT_READ_WAIT_SEC`` expires.
+    """
+    wait = resolve_fulltext_read_wait_sec()
+    semaphore = _semaphore_for(resolve_fulltext_read_concurrency())
+    if not semaphore.acquire(timeout=wait):
+        raise _busy_error(wait)
+    with _held(semaphore):
+        yield
+
+
+@asynccontextmanager
+async def async_fulltext_read_slot() -> AsyncIterator[None]:
+    """Hold one full-text read slot, waiting on the event loop.
+
+    A blocked caller holds no worker thread, so a burst of heavy reads cannot
+    exhaust the pool that serves ``/health``. Cancelling a waiting caller
+    leaves the slot count unchanged.
+
+    Raises:
+        FulltextReadBusyError: When ``RAG_FULLTEXT_READ_WAIT_SEC`` expires.
+    """
+    wait = resolve_fulltext_read_wait_sec()
+    semaphore = _semaphore_for(resolve_fulltext_read_concurrency())
+    deadline = None if wait is None else time.monotonic() + wait
+    while not semaphore.acquire(blocking=False):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _busy_error(wait)
+        await anyio.sleep(_POLL_SEC)
+    with _held(semaphore):
+        yield

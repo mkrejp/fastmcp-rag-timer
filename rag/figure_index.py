@@ -168,8 +168,8 @@ def upsert_figure_batch(
 
             tmp_dir = Path(tempfile.mkdtemp(prefix="fig_clip_"))
             for item in chunk:
-                path = tmp_dir / f"{item.payload['image_id']}.png"
-                path.write_bytes(item.png_bytes)
+                path = tmp_dir / f"{item.payload['image_id']}{item.extension}"
+                path.write_bytes(item.image_bytes)
                 image_paths.append(path)
                 image_items.append(item)
             try:
@@ -232,7 +232,7 @@ def index_pdf_figures(
     preserve_existing: bool = True,
     document_provenance: Mapping[str, Any] | None = None,
 ) -> tuple[int, set[tuple[int, int]]]:
-    """Run figure pipeline, store PNGs, upsert Qdrant; return count and skip keys."""
+    """Run figure pipeline, store clips, upsert Qdrant; return count and skip keys."""
     existing = (
         _load_existing_figure_payloads(
             qdrant, collection_name=collection_name, doc_id=doc_id
@@ -255,8 +255,8 @@ def index_pdf_figures(
         dest = storage.save_image_bytes(
             doc_id,
             image_id=image_id,
-            extension=".png",
-            data=figure.png_bytes,
+            extension=figure.extension,
+            data=figure.image_bytes,
         )
         figure.payload["file_path"] = storage.relative_to_root(dest)
         built.append(figure)

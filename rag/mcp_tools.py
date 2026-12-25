@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 import anyio
@@ -46,6 +47,7 @@ from rag.image_delivery import (
     MISSING_IMAGE_FILE_MESSAGE,
     UNKNOWN_IMAGE_ID_MESSAGE,
     locate_global_image,
+    mime_for_image_path,
     resolve_image_delivery,
 )
 from rag.image_embed import embed_image_query, image_embedding_enabled
@@ -58,17 +60,17 @@ from rag.image_visibility import (
 from rag.ingest import ingest_bytes
 from rag.ingest_lock import IngestBusyError, ingest_busy_body
 from rag.logging_setup import get_logger
-from rag.read_lock import (
-    FulltextReadBusyError,
-    fulltext_read_busy_body,
-    fulltext_read_slot,
-)
 from rag.node_info import mcp_write_blocked_message
 from rag.page_ids import format_page_image_id
 from rag.payloads import ImageRecordPayloadError, LocalityLinkPayloadError
 from rag.pdf_pages import get_page_highlights as compute_page_highlights
 from rag.processing import is_supported_filename
 from rag.provenance_meta import attach_image_api_fields, build_image_delivery_urls
+from rag.read_lock import (
+    FulltextReadBusyError,
+    async_fulltext_read_slot,
+    fulltext_read_busy_body,
+)
 from rag.search_context import (
     build_document_context,
     enrich_knowledge_hit,
@@ -102,9 +104,6 @@ from rag.verification_meta import DocumentMetadataError
 
 logger = get_logger("rag.mcp")
 _CHAT_HELPER_LIMITER = anyio.CapacityLimiter(2)
-HEAVY_READ_TOOLS = frozenset(
-    {"list_documents", "get_document_text", "get_document_chunks"}
-)
 
 
 def _safe_trails_forward(
@@ -314,11 +313,7 @@ def _run_mcp_tool(
             with accounting_source(source):
                 return fn()
 
-        if tool in HEAVY_READ_TOOLS:
-            with fulltext_read_slot():
-                result = _invoke()
-        else:
-            result = _invoke()
+        result = _invoke()
         ok = not result.startswith("Error ")
         _record_mcp(
             tool=tool,
@@ -350,22 +345,6 @@ def _run_mcp_tool(
             ok=False,
         )
         return payload
-    except FulltextReadBusyError as exc:
-        payload = json.dumps(fulltext_read_busy_body(exc), ensure_ascii=False)
-        _record_mcp(
-            tool=tool,
-            ok=False,
-            request_chars=request_chars,
-            response_chars=len(payload),
-            error=payload,
-        )
-        _log_mcp_tool(
-            tool,
-            duration_ms=(time.perf_counter() - started) * 1000,
-            response_bytes=len(payload.encode("utf-8")),
-            ok=False,
-        )
-        return payload
     except Exception as exc:  # noqa: BLE001 - return tool-visible error text
         message = f"Error executing {tool}: {exc}"
         _record_mcp(
@@ -382,6 +361,39 @@ def _run_mcp_tool(
             ok=False,
         )
         return message
+
+
+async def _run_heavy_read(
+    tool: str,
+    *,
+    request_chars: int,
+    fn: Callable[[], str],
+) -> str:
+    """Run a heavy read tool off the event loop, behind the shared read gate."""
+    started = time.perf_counter()
+    try:
+        async with async_fulltext_read_slot():
+            return await anyio.to_thread.run_sync(
+                lambda: _run_mcp_tool(
+                    tool, request_chars=request_chars, source=None, fn=fn
+                )
+            )
+    except FulltextReadBusyError as exc:
+        payload = json.dumps(fulltext_read_busy_body(exc), ensure_ascii=False)
+        _record_mcp(
+            tool=tool,
+            ok=False,
+            request_chars=request_chars,
+            response_chars=len(payload),
+            error=payload,
+        )
+        _log_mcp_tool(
+            tool,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            response_bytes=len(payload.encode("utf-8")),
+            ok=False,
+        )
+        return payload
 
 
 def _image_public_url(
@@ -441,7 +453,7 @@ def _figure_item_with_url(
         "sha256": str(payload.get("image_sha256") or ""),
         "file_path": str(payload.get("file_path") or ""),
         "page_number": payload.get("page_number"),
-        "mime": "image/png",
+        "mime": mime_for_image_path(Path(str(payload.get("file_path") or ""))),
         "ocr_text": payload.get("ocr_text") or None,
         "ocr_confidence": payload.get("ocr_confidence"),
         "source_type": "pdf_figure",
@@ -516,13 +528,8 @@ def register_mcp_tools(
                 return "No documents stored."
             return json.dumps(docs, ensure_ascii=False, indent=2)
 
-        return await anyio.to_thread.run_sync(
-            lambda: _run_mcp_tool(
-                "list_documents",
-                request_chars=len(since),
-                source=None,
-                fn=_body,
-            )
+        return await _run_heavy_read(
+            "list_documents", request_chars=len(since), fn=_body
         )
 
     @mcp.tool()
@@ -539,13 +546,8 @@ def register_mcp_tools(
                 return f"Document not found: {doc_id}"
             return text
 
-        return await anyio.to_thread.run_sync(
-            lambda: _run_mcp_tool(
-                "get_document_text",
-                request_chars=len(doc_id),
-                source=None,
-                fn=_body,
-            )
+        return await _run_heavy_read(
+            "get_document_text", request_chars=len(doc_id), fn=_body
         )
 
     @mcp.tool()
@@ -564,13 +566,8 @@ def register_mcp_tools(
             items = enrich_document_chunks(storage, doc_id, chunks)
             return json.dumps(items, ensure_ascii=False, indent=2)
 
-        return await anyio.to_thread.run_sync(
-            lambda: _run_mcp_tool(
-                "get_document_chunks",
-                request_chars=len(doc_id),
-                source=None,
-                fn=_body,
-            )
+        return await _run_heavy_read(
+            "get_document_chunks", request_chars=len(doc_id), fn=_body
         )
 
     @mcp.tool()

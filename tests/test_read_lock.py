@@ -11,12 +11,14 @@ from pathlib import Path
 from threading import Event, Thread
 from typing import TYPE_CHECKING, Any
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 
 from rag.read_lock import (
     DEFAULT_FULLTEXT_READ_WAIT_SEC,
     FulltextReadBusyError,
+    async_fulltext_read_slot,
     fulltext_read_slot,
     fulltext_reads_in_flight,
     reset_fulltext_read_gate,
@@ -159,9 +161,7 @@ def test_mcp_heavy_reads_return_structured_busy(
     with _busy_read_client(rag_root, accnt_root, fake_embed, monkeypatch) as client:
         _initialize(client)
         catalog = _call_tool(client, "list_documents", {}, call_id=2)
-        text = _call_tool(
-            client, "get_document_text", {"doc_id": "missing"}, call_id=3
-        )
+        text = _call_tool(client, "get_document_text", {"doc_id": "missing"}, call_id=3)
         chunks = _call_tool(
             client, "get_document_chunks", {"doc_id": "missing"}, call_id=4
         )
@@ -270,3 +270,48 @@ def client(
         app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
         with TestClient(app, headers=AUTH_HEADERS) as test_client:
             yield test_client
+
+
+def test_async_waiters_hold_no_worker_thread(monkeypatch: MonkeyPatch) -> None:
+    """Queued heavy reads must not drain the thread pool that serves /health."""
+    monkeypatch.setenv("RAG_FULLTEXT_READ_WAIT_SEC", "-1")
+    borrowed: list[int] = []
+
+    async def _wait() -> None:
+        async with async_fulltext_read_slot():
+            pass
+
+    async def _main() -> None:
+        with fulltext_read_slot():
+            async with anyio.create_task_group() as group:
+                for _ in range(60):
+                    group.start_soon(_wait)
+                await anyio.sleep(0.2)
+                limiter = anyio.to_thread.current_default_thread_limiter()
+                borrowed.append(limiter.borrowed_tokens)
+                group.cancel_scope.cancel()
+
+    anyio.run(_main)
+    assert borrowed == [0]
+    assert fulltext_reads_in_flight() == 0
+
+
+def test_async_slot_timeout_and_cancel_release(monkeypatch: MonkeyPatch) -> None:
+    """A timed-out or cancelled reader leaves the single slot reusable."""
+    monkeypatch.setenv("RAG_FULLTEXT_READ_WAIT_SEC", "0.1")
+
+    async def _main() -> None:
+        async with async_fulltext_read_slot():
+            with pytest.raises(FulltextReadBusyError):
+                async with async_fulltext_read_slot():
+                    pass
+        with anyio.move_on_after(0.05) as scope:
+            async with async_fulltext_read_slot():
+                await anyio.sleep(5)
+        assert scope.cancelled_caught
+        assert fulltext_reads_in_flight() == 0
+        async with async_fulltext_read_slot():
+            assert fulltext_reads_in_flight() == 1
+
+    anyio.run(_main)
+    assert fulltext_reads_in_flight() == 0

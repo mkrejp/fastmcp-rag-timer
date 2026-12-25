@@ -28,7 +28,12 @@ from starlette.concurrency import run_in_threadpool
 
 from rag.accounting import accounting_source, get_global_store
 from rag.app_mode import app_mode_status
-from rag.auth import require_api_token, require_embed_access, require_read_access
+from rag.auth import (
+    require_api_token,
+    require_embed_access,
+    require_load_access,
+    require_read_access,
+)
 from rag.chat_helper import helper_public_status
 from rag.chunked_upload import (
     ChunkConflictError,
@@ -83,13 +88,6 @@ from rag.inference_bay import status as inference_bay_status
 from rag.ingest import ingest_bytes, ingest_path, meta_to_public
 from rag.ingest_jobs import IngestJobStore, public_job_view
 from rag.ingest_lock import IngestBusyError, ingest_busy, ingest_busy_body
-from rag.read_lock import (
-    FulltextReadBusyError,
-    fulltext_read_busy_body,
-    fulltext_read_slot,
-    fulltext_reads_in_flight,
-    resolve_fulltext_read_concurrency,
-)
 from rag.ingest_worker import IngestWorkerError
 from rag.logging_setup import get_logger
 from rag.nim import nvidia_nim_status
@@ -98,6 +96,13 @@ from rag.openrouter import openrouter_status
 from rag.page_ids import parse_page_image_id
 from rag.processing import is_supported_filename
 from rag.publish.release_state import read_release_state
+from rag.read_lock import (
+    FulltextReadBusyError,
+    async_fulltext_read_slot,
+    fulltext_read_busy_body,
+    fulltext_reads_in_flight,
+    resolve_fulltext_read_concurrency,
+)
 from rag.remote import (
     RemoteFetchError,
     RemoteTooLargeError,
@@ -847,7 +852,7 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
         raise
 
 
-@router.post("/upload", dependencies=[Depends(require_embed_access)])
+@router.post("/upload", dependencies=[Depends(require_load_access)])
 async def upload_document(
     request: Request,
     file: UploadFile = File(...),
@@ -872,7 +877,7 @@ async def upload_document(
 
 @router.post(
     "/upload/init",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
     response_model=UploadInitResponse,
 )
 def upload_init(
@@ -909,7 +914,7 @@ def upload_init(
 
 @router.put(
     "/upload/{upload_id}/chunks/{index}",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
 )
 async def upload_chunk(
     upload_id: str,
@@ -940,7 +945,7 @@ async def upload_chunk(
 
 @router.get(
     "/upload/{upload_id}",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
     response_model=UploadStatusResponse,
 )
 def upload_status(upload_id: str, request: Request) -> UploadStatusResponse:
@@ -958,7 +963,7 @@ def upload_status(upload_id: str, request: Request) -> UploadStatusResponse:
 
 @router.post(
     "/upload/{upload_id}/complete",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
     response_model=None,
 )
 async def upload_complete(
@@ -1014,7 +1019,7 @@ async def upload_complete(
 
 @router.get(
     "/upload/jobs/{job_id}",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
 )
 def upload_job_status(job_id: str, request: Request) -> dict[str, Any]:
     """Poll an async ``/upload/{id}/complete`` job until ready or failed."""
@@ -1027,7 +1032,7 @@ def upload_job_status(job_id: str, request: Request) -> dict[str, Any]:
 
 @router.delete(
     "/upload/{upload_id}",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
     status_code=204,
 )
 def upload_abort(upload_id: str, request: Request) -> Response:
@@ -1157,26 +1162,32 @@ async def upload_media(
         raise
 
 
+def _encode_json(body: dict[str, Any]) -> bytes:
+    """Serialize a response body the way ``JSONResponse`` does, once."""
+    return json.dumps(
+        body, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode("utf-8")
+
+
 @router.get("/documents")
-async def list_documents_http(request: Request) -> dict[str, Any]:
+async def list_documents_http(request: Request) -> Response:
     """Return the persistent document catalog."""
     started = time.perf_counter()
     try:
 
-        def _work() -> dict[str, Any]:
-            with fulltext_read_slot():
-                return {"documents": _storage(request).list_documents()}
+        def _work() -> bytes:
+            return _encode_json({"documents": _storage(request).list_documents()})
 
-        body = await run_in_threadpool(_work)
-        encoded = json.dumps(body, ensure_ascii=False)
+        async with async_fulltext_read_slot():
+            encoded = await run_in_threadpool(_work)
         duration_ms = (time.perf_counter() - started) * 1000
         logger.info(
             "HTTP GET /documents duration_ms=%.1f response_bytes=%d",
             duration_ms,
-            len(encoded.encode("utf-8")),
+            len(encoded),
         )
         _record_http(route="documents_list", ok=True)
-        return body
+        return Response(content=encoded, media_type="application/json")
     except FulltextReadBusyError as exc:
         _record_http(route="documents_list", ok=False, error="fulltext_read_busy")
         raise HTTPException(
@@ -1329,17 +1340,26 @@ def patch_images_visibility_batch_http(
 
 
 @router.get("/documents/{doc_id}/text")
-async def get_document_text_http(doc_id: str, request: Request) -> dict[str, Any]:
+async def get_document_text_http(doc_id: str, request: Request) -> Response:
     """Return processed full text without re-parsing the original file."""
     started = time.perf_counter()
     storage = _storage(request)
 
-    def _work() -> tuple[str | None, Any]:
-        with fulltext_read_slot():
-            return storage.read_fulltext(doc_id), storage.read_meta(doc_id)
+    def _work() -> tuple[bytes, int] | None:
+        text = storage.read_fulltext(doc_id)
+        if text is None:
+            return None
+        meta = storage.read_meta(doc_id)
+        payload = {
+            "doc_id": doc_id,
+            "filename": meta.filename if meta else None,
+            "text": text,
+        }
+        return _encode_json(payload), len(text.encode("utf-8"))
 
     try:
-        text, meta = await run_in_threadpool(_work)
+        async with async_fulltext_read_slot():
+            result = await run_in_threadpool(_work)
     except FulltextReadBusyError as exc:
         _record_http(route="documents_text", ok=False, error="fulltext_read_busy")
         raise HTTPException(
@@ -1347,23 +1367,19 @@ async def get_document_text_http(doc_id: str, request: Request) -> dict[str, Any
             detail=fulltext_read_busy_body(exc),
             headers={"Retry-After": str(exc.retry_after)},
         ) from exc
-    if text is None:
+    if result is None:
         _record_http(route="documents_text", ok=False, error="not found")
         raise HTTPException(status_code=404, detail="Document text not found")
-    response_bytes = len(text.encode("utf-8"))
+    encoded, response_bytes = result
     duration_ms = (time.perf_counter() - started) * 1000
     logger.info(
-        "HTTP GET /documents/%s/text duration_ms=%.1f response_bytes=%d",
+        "HTTP GET /documents/%r/text duration_ms=%.1f response_bytes=%d",
         doc_id,
         duration_ms,
         response_bytes,
     )
     _record_http(route="documents_text", ok=True, bytes_in=response_bytes)
-    return {
-        "doc_id": doc_id,
-        "filename": meta.filename if meta else None,
-        "text": text,
-    }
+    return Response(content=encoded, media_type="application/json")
 
 
 @router.put(
