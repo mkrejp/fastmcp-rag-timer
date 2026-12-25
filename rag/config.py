@@ -519,6 +519,24 @@ def resolve_figure_render_dpi() -> int:
     return _positive_int_env("FIGURE_RENDER_DPI", 200)
 
 
+def resolve_figure_image_format() -> str:
+    """Return how figure clips are stored: ``png`` (default) or ``jpeg``.
+
+    ``FIGURE_IMAGE_FORMAT=jpeg`` keeps the smaller of both files. The image id is
+    a hash of the file, so reindexing a document in the other format changes the
+    ids of its figures.
+    """
+    raw = os.getenv("FIGURE_IMAGE_FORMAT", "png").strip().lower() or "png"
+    if raw not in {"png", "jpeg"}:
+        raise ValueError("FIGURE_IMAGE_FORMAT must be png or jpeg")
+    return raw
+
+
+def resolve_figure_jpeg_quality() -> int:
+    """JPEG quality for stored figure clips, 40 to 95 (default 80)."""
+    return max(40, min(95, _positive_int_env("FIGURE_JPEG_QUALITY", 80)))
+
+
 def resolve_figure_ocr_dpi() -> int:
     """DPI for OCR renders (default 300)."""
     return _positive_int_env("FIGURE_OCR_DPI", 300)

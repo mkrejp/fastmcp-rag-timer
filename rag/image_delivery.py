@@ -38,7 +38,7 @@ def resolve_image_delivery(
 ) -> tuple[Path, str]:
     """Return ``(path, mime)`` for an extracted image, figure clip, or page render.
 
-    ``pdf_figure`` PNGs live under ``processed/{doc_id}/images/{image_id}.png``
+    ``pdf_figure`` clips live under ``processed/{doc_id}/images/`` as PNG or JPEG
     but are not listed in ``meta.images``. After id validation, fall back to
     that on-disk lookup when catalog metadata has no match.
     """
@@ -62,10 +62,10 @@ def resolve_image_delivery(
             return fallback, mime_for_image_path(fallback)
         raise FileNotFoundError(MISSING_IMAGE_FILE_MESSAGE)
 
-    path = storage.locate_image_file(doc_id, image_id)
-    if path is None:
+    located = storage.locate_image_file(doc_id, image_id)
+    if located is None:
         raise FileNotFoundError(UNKNOWN_IMAGE_ID_MESSAGE)
-    return path, mime_for_image_path(path)
+    return located, mime_for_image_path(located)
 
 
 def locate_global_image(
