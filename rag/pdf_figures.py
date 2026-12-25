@@ -28,8 +28,8 @@ from rag.figure_summary import FigureLlmBudget, build_figure_summary
 from rag.logging_setup import get_logger
 from rag.ocr import ocr_pil_image
 from rag.payloads import build_figure_payload
-from rag.text_repair import looks_garbled, repair_czech_mac
 from rag.pdf_io import PdfSource, open_pymupdf
+from rag.text_repair import looks_garbled, repair_czech_mac
 
 logger = get_logger("rag.pdf_figures")
 

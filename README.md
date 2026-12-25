@@ -77,7 +77,7 @@ in any backup or restore of `/data/rag`. Long-term backup **target** is Hugging 
 | `OPENROUTER_API_KEY` | unset | OpenRouter inference key (Cloud Agent development and planning). Not used for BGE-M3 embeddings |
 | `OPENROUTER_MANAGEMENT_KEY` | unset | OpenRouter management key for attaching NVIDIA / Novita BYOK. Not used for chat or embeddings |
 | `OPENROUTER_MODEL` | unset | Optional OpenRouter catalog model ID for development calls |
-| `FIGURE_IMAGE_FORMAT` | `png` | How figure clips are stored: `png` or `jpeg`. With `jpeg` the smaller of both files is kept, which saves much disk on scans. Reindexing a document in the other format changes the ids of its figures |
+| `FIGURE_IMAGE_FORMAT` | `png` | How figure clips are stored: `png` or `jpeg`. With `jpeg` the smaller of both files is kept, which saves much disk on scans. Reindexing a document in the other format changes the IDs of its figures |
 | `FIGURE_JPEG_QUALITY` | `80` | JPEG quality of figure clips, 40 to 95 |
 | `FIGURE_SUMMARY_LLM` | `off` | RAGloader/ingester figure captions: `off` (default), `novita`, `openrouter`, or `bay` (InferenceBay chain) (richer grounded visitor caption). Does not change BGE-M3 ingest embeddings |
 | `INFERENCE_EMBED_CHAIN` / `INFERENCE_CHAT_CHAIN` | unset | Ordered provider failover for ingest embeddings / figure captions (`FIGURE_SUMMARY_LLM=bay`): Hetzner, Novita, Gemini and others. See [InferenceBay](docs/inference-bay.md) |
