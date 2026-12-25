@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, NoReturn
@@ -95,6 +96,13 @@ from rag.openrouter import openrouter_status
 from rag.page_ids import parse_page_image_id
 from rag.processing import is_supported_filename
 from rag.publish.release_state import read_release_state
+from rag.read_lock import (
+    FulltextReadBusyError,
+    async_fulltext_read_slot,
+    fulltext_read_busy_body,
+    fulltext_reads_in_flight,
+    resolve_fulltext_read_concurrency,
+)
 from rag.remote import (
     RemoteFetchError,
     RemoteTooLargeError,
@@ -760,6 +768,7 @@ def node_info(request: Request) -> dict[str, Any]:
 @router.get("/health", response_model=None)
 def health(request: Request) -> dict[str, object] | JSONResponse:
     """Liveness probe for container orchestration."""
+    started = time.perf_counter()
     try:
         validate_embedding_configuration()
         storage = _storage(request)
@@ -777,6 +786,7 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
         catalog_count = len(catalog_fingerprint(storage))
         qdrant_points: dict[str, int | None] = {}
         qdrant_ready = bool(getattr(request.app.state, "qdrant_ready", True))
+        qdrant_started = time.perf_counter()
         try:
             qdrant = _qdrant(request)
             for name in (COLLECTION_NAME, LOCALITY_LINKS_COLLECTION):
@@ -792,6 +802,7 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
                 LOCALITY_LINKS_COLLECTION: None,
             }
             qdrant_ready = False
+        qdrant_latency_ms = round((time.perf_counter() - qdrant_started) * 1000, 1)
 
         qdrant_warm = bool(getattr(request.app.state, "qdrant_warm", True))
         qdrant_backend = str(
@@ -800,6 +811,7 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
         status = "ok"
         if not qdrant_ready or (qdrant_warmup_enabled() and not qdrant_warm):
             status = "degraded"
+        latency_ms = round((time.perf_counter() - started) * 1000, 1)
         body: dict[str, object] = {
             "status": status,
             "rag_data_root": _rag_data_root(request),
@@ -813,6 +825,10 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
             "qdrant_ready": qdrant_ready,
             "warm": qdrant_warm,
             "ingest_busy": ingest_busy(),
+            "fulltext_reads_in_flight": fulltext_reads_in_flight(),
+            "fulltext_read_limit": resolve_fulltext_read_concurrency(),
+            "latency_ms": latency_ms,
+            "qdrant_latency_ms": qdrant_latency_ms,
             **scan_cap_hit_stats(),
             "sync_enabled": sync_api_enabled(),
             "sync_push_on_ingest": sync_push_on_ingest_enabled(),
@@ -822,6 +838,12 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
             "openrouter": openrouter_status(),
         }
         _record_http(route="health", ok=status == "ok")
+        logger.info(
+            "HTTP GET /health duration_ms=%.1f qdrant_latency_ms=%.1f status=%s",
+            latency_ms,
+            qdrant_latency_ms,
+            status,
+        )
         if status != "ok":
             return JSONResponse(content=body, status_code=503)
         return body
@@ -1140,13 +1162,39 @@ async def upload_media(
         raise
 
 
+def _encode_json(body: dict[str, Any]) -> bytes:
+    """Serialize a response body the way ``JSONResponse`` does, once."""
+    return json.dumps(
+        body, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode("utf-8")
+
+
 @router.get("/documents")
-def list_documents_http(request: Request) -> dict[str, Any]:
+async def list_documents_http(request: Request) -> Response:
     """Return the persistent document catalog."""
+    started = time.perf_counter()
     try:
-        body = {"documents": _storage(request).list_documents()}
+
+        def _work() -> bytes:
+            return _encode_json({"documents": _storage(request).list_documents()})
+
+        async with async_fulltext_read_slot():
+            encoded = await run_in_threadpool(_work)
+        duration_ms = (time.perf_counter() - started) * 1000
+        logger.info(
+            "HTTP GET /documents duration_ms=%.1f response_bytes=%d",
+            duration_ms,
+            len(encoded),
+        )
         _record_http(route="documents_list", ok=True)
-        return body
+        return Response(content=encoded, media_type="application/json")
+    except FulltextReadBusyError as exc:
+        _record_http(route="documents_list", ok=False, error="fulltext_read_busy")
+        raise HTTPException(
+            status_code=429,
+            detail=fulltext_read_busy_body(exc),
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - meter failures
         _record_http(route="documents_list", ok=False, error=str(exc))
         raise
@@ -1292,20 +1340,46 @@ def patch_images_visibility_batch_http(
 
 
 @router.get("/documents/{doc_id}/text")
-def get_document_text_http(doc_id: str, request: Request) -> dict[str, Any]:
+async def get_document_text_http(doc_id: str, request: Request) -> Response:
     """Return processed full text without re-parsing the original file."""
+    started = time.perf_counter()
     storage = _storage(request)
-    text = storage.read_fulltext(doc_id)
-    if text is None:
+
+    def _work() -> tuple[bytes, int] | None:
+        text = storage.read_fulltext(doc_id)
+        if text is None:
+            return None
+        meta = storage.read_meta(doc_id)
+        payload = {
+            "doc_id": doc_id,
+            "filename": meta.filename if meta else None,
+            "text": text,
+        }
+        return _encode_json(payload), len(text.encode("utf-8"))
+
+    try:
+        async with async_fulltext_read_slot():
+            result = await run_in_threadpool(_work)
+    except FulltextReadBusyError as exc:
+        _record_http(route="documents_text", ok=False, error="fulltext_read_busy")
+        raise HTTPException(
+            status_code=429,
+            detail=fulltext_read_busy_body(exc),
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+    if result is None:
         _record_http(route="documents_text", ok=False, error="not found")
         raise HTTPException(status_code=404, detail="Document text not found")
-    meta = storage.read_meta(doc_id)
-    _record_http(route="documents_text", ok=True, bytes_in=len(text.encode("utf-8")))
-    return {
-        "doc_id": doc_id,
-        "filename": meta.filename if meta else None,
-        "text": text,
-    }
+    encoded, response_bytes = result
+    duration_ms = (time.perf_counter() - started) * 1000
+    logger.info(
+        "HTTP GET /documents/%r/text duration_ms=%.1f response_bytes=%d",
+        doc_id,
+        duration_ms,
+        response_bytes,
+    )
+    _record_http(route="documents_text", ok=True, bytes_in=response_bytes)
+    return Response(content=encoded, media_type="application/json")
 
 
 @router.put(
