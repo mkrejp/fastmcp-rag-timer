@@ -66,11 +66,7 @@ from rag.payloads import ImageRecordPayloadError, LocalityLinkPayloadError
 from rag.pdf_pages import get_page_highlights as compute_page_highlights
 from rag.processing import is_supported_filename
 from rag.provenance_meta import attach_image_api_fields, build_image_delivery_urls
-from rag.read_lock import (
-    FulltextReadBusyError,
-    fulltext_read_busy_body,
-    run_heavy_read,
-)
+from rag.read_lock import FulltextReadBusyError, fulltext_read_busy_body, run_heavy_read
 from rag.search_context import (
     build_document_context,
     enrich_knowledge_hit,

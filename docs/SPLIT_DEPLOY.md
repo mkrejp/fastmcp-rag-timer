@@ -20,7 +20,7 @@ Aliases: `APP_MODE` or `RAG_APP_MODE`. Shortcuts: `readonly`→reader, `ingest`�
 | Ingester | **Railway** | **Stopped** most of the time (cold) | Start only to ingest → publish → apply on reader → stop again; volume kept |
 | Hetzner / Coolify | — | **Deferred** | No VPS, no Coolify apps, no Hostinger DNS until Marek calls the system stable / release-ready |
 
-**Reader heavy reads.** Heavy MCP reads (`list_documents`, `get_document_text`, `get_document_chunks`) log `duration_ms`/`response_bytes` and share `RAG_FULLTEXT_READ_CONCURRENCY` (default 1, at most 8). A read keeps its slot until its thread ends, even if the request is cancelled. At most 64 reads queue, without a worker thread, and each gives up after `RAG_FULLTEXT_READ_WAIT_SEC` (default 30, at most 300). `GET /health` reports `latency_ms`.
+**Reader heavy reads.** `list_documents`, `get_document_text` and `get_document_chunks` share `RAG_FULLTEXT_READ_CONCURRENCY` (default 1, at most 8) and log `duration_ms`/`response_bytes`. A read keeps its slot until its thread ends, even if cancelled. At most 64 queue, without a thread, each for `RAG_FULLTEXT_READ_WAIT_SEC` (default 30, at most 300). `/health` reports `latency_ms`.
 
 Coolify/VPS contract below stays valid for later migration; **do not** provision it yet.
 
