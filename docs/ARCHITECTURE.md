@@ -352,7 +352,9 @@ HTTP mutating routes follow the same split: reader returns **403** before handle
 Tool behavior:
 
 - `list_documents`: JSON of `storage.list_documents(since=)`, or `"No documents stored."` when the catalog is empty and `since` is omitted. `since` is an ISO-8601 timestamp compared inclusively to `uploaded_at`.
-- `get_document_text` / `get_document_chunks`: disk reads of processed artifacts; missing ID returns a not-found string. `get_document_chunks` computes document-level coordinates once and runs off the event loop so `/health` stays responsive on large documents.
+  Optional `limit` / `offset` page the list (`limit=0` means no cap) and then return `{total, offset, limit, documents}` instead of a bare array. Optional `filename` (substring), `mime`, and `status` filter the catalog; omitted filters keep the previous unfiltered default.
+- `get_document_text` / `get_document_chunks`: disk reads of processed artifacts; missing ID returns a not-found string.
+  Optional `offset` / `limit` page by character (text) or chunk index (chunks); omitted (both 0) returns the previous full string / array. `get_document_chunks` computes document-level coordinates once and runs off the event loop so `/health` stays responsive on large documents. Paged calls return `{doc_id, total_chars|total, offset, limit, text|chunks}`.
 - `get_document_images`: JSON of `DocumentMeta.images` plus optional public URL from `PUBLIC_BASE_URL`
 - `get_image`: inline MCP image up to 5 MiB; larger files return a fetch hint (`PUBLIC_BASE_URL/images/...` or a relative path)
 - `ingest_text`: if the filename is not a supported suffix, appends `.txt`; calls `ingest_bytes`; returns JSON, a structured `{error: ingest_busy, retry_after}` object when the ingest slot is full, or `"Error ingesting text: ..."`
@@ -537,7 +539,8 @@ They are not the embedding path.
 - `search_domain_knowledge`: query embedding (Novita or FastEmbed) → cosine search on `text_vector` with `limit` (default 3). Default Qdrant `must_not` on `doc_status` in `{superseded, retracted}`; `include_superseded=true` disables it.
   Optional `obec_id` / `cast_obce` filters on payload arrays. Hits may be PDF chunks or OCR image
   points. Citations use `parent_document`/`source`, `source_type`, `doc_id`, optional `page_number` /
-  `image_id` / URL. When coordinates exist, JSON hits include preferred `lat`/`lon`, `geo_source`
+  `image_id` / URL. Markdown files stored as `pdf_chunk` page 0 are reported as `source_type=markdown`
+  with no page. When coordinates exist, JSON hits include preferred `lat`/`lon`, `geo_source`
   (`refined` if `geo_refined` is present else `original`), `geo_original`, and `geo_refined`.
 - `search_images`: CLIP query → `image_vector` (default limit 5); optional hybrid RRF with OCR text hits. Optional `precision` / `needs_refinement` filters on `geo_refined`. Disabled unless `IMAGE_EMBEDDING_ENABLED=true`.
 - Optional locality payload filters on search; no REST search. MCP

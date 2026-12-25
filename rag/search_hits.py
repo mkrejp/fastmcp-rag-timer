@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from rag.geo_refined import attach_preferred_geo, preferred_geo
@@ -17,6 +18,55 @@ _LIFECYCLE_HIT_KEYS = (
 )
 _KNOWLEDGE_SOURCE_TYPES = frozenset({"pdf_chunk", "pdf_figure"})
 _IMAGE_SOURCE_TYPES = frozenset({"pdf_image", "pdf_figure"})
+_MARKDOWN_SUFFIXES = {".md", ".markdown"}
+_FILENAME_KEYS = ("parent_document", "source", "filename")
+
+
+def _payload_filename(
+    payload: Mapping[str, Any],
+    document_fallback: Mapping[str, Any] | None = None,
+) -> str:
+    """Return the first non-empty filename-like field from payload or catalog."""
+    for source in (payload, document_fallback or {}):
+        for key in _FILENAME_KEYS:
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
+def display_source_type(
+    payload: Mapping[str, Any],
+    document_fallback: Mapping[str, Any] | None = None,
+    *,
+    default: str = "pdf_chunk",
+) -> str:
+    """Return the source type agents should see for a knowledge hit.
+
+    Ingest still stores markdown as ``pdf_chunk``. Search output reports
+    ``markdown`` from the filename so existing Qdrant points stay compatible.
+    Figure and image types are left unchanged.
+    """
+    stored = str(payload.get("source_type") or "").strip()
+    if stored in _IMAGE_SOURCE_TYPES:
+        return stored
+    suffix = Path(_payload_filename(payload, document_fallback)).suffix.lower()
+    if suffix in _MARKDOWN_SUFFIXES:
+        return "markdown"
+    return stored or default
+
+
+def display_page_number(
+    payload: Mapping[str, Any],
+    document_fallback: Mapping[str, Any] | None = None,
+) -> int | None:
+    """Return a page index only when the hit is not markdown.
+
+    Markdown ingest uses dummy ``page=0``; omit it from agent-facing output.
+    """
+    if display_source_type(payload, document_fallback) == "markdown":
+        return None
+    return resolved_page_number(payload)
 
 
 def _attach_lifecycle_fields(hit: dict[str, Any], payload: dict[str, Any]) -> None:
@@ -84,11 +134,17 @@ def attach_source_url_and_page(
     *,
     document_fallback: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Copy ``source_url`` (with document fallback) and ``page`` onto ``item``."""
-    page_number = resolved_page_number(payload)
+    """Copy ``source_url`` (with document fallback) and ``page`` onto ``item``.
+
+    Markdown hits omit ``page`` / ``page_number`` because ingest stores dummy 0.
+    """
+    page_number = display_page_number(payload, document_fallback)
     if page_number is not None:
         item["page_number"] = page_number
         item["page"] = page_number
+    else:
+        item.pop("page_number", None)
+        item.pop("page", None)
     source_url = resolved_source_url(payload, document_fallback)
     if source_url:
         item["source_url"] = source_url
@@ -137,18 +193,20 @@ def _search_hit_core(
     doc_id = str(payload.get("doc_id") or "")
     image_id_str = str(payload.get("image_id") or "")
     image_url_fn: Callable[..., str | None] = opts["image_url_fn"]
-    source_type = str(
-        payload.get("source_type") or opts.get("default_source_type") or ""
+    document_fallback = opts.get("document_fallback")
+    fallback_map = document_fallback if isinstance(document_fallback, Mapping) else None
+    source_type = display_source_type(
+        payload,
+        fallback_map,
+        default=str(opts.get("default_source_type") or "pdf_chunk"),
     )
     url = (
         image_url_fn(doc_id, image_id_str, payload) if doc_id and image_id_str else None
     )
-    return {
+    hit: dict[str, Any] = {
         "doc_id": doc_id or None,
         "parent_document": payload.get("parent_document") or payload.get("source"),
         "source_type": source_type,
-        "page_number": payload.get("page_number"),
-        "page": payload.get("page_number", payload.get("page")),
         "page_image_id": page_image_id_for_hit(
             storage, payload, allowed_source_types=opts["allowed_source_types"]
         ),
@@ -160,6 +218,11 @@ def _search_hit_core(
         "_image_id": image_id_str,
         "_source_type": source_type,
     }
+    page_number = display_page_number(payload, fallback_map)
+    if page_number is not None:
+        hit["page_number"] = page_number
+        hit["page"] = page_number
+    return hit
 
 
 def _build_search_hit(

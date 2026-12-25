@@ -509,9 +509,9 @@ To retract without a replacement, `PATCH /documents/{doc_id}/metadata` with
 
 Streamable HTTP MCP is mounted at **`/mcp`** (`stateless_http=True`, `streamable_http_path="/"` so the endpoint is `/mcp`, not `/mcp/mcp`). The mount is wrapped with bearer auth and an ASGI helper that finishes SSE responses on process shutdown. Tools:
 
-- `list_documents` (optional `since=` ISO timestamp vs `uploaded_at`)
-- `get_document_text`
-- `get_document_chunks`
+- `list_documents` (optional `since=` ISO timestamp vs `uploaded_at`; optional `limit`/`offset` paging and `filename`/`mime`/`status` filters)
+- `get_document_text` (optional char `offset`/`limit`)
+- `get_document_chunks` (optional chunk `offset`/`limit`)
 - `get_document_images`
 - `get_image` (inline image up to 5 MiB, otherwise a URL hint; accepts extracted `image_id` or full-page ID `page:{doc_id}:{page}`)
 - `get_page_image` (`doc_id`, 1-based `page`) — lazy JPEG render from stored PDF (`PAGE_RENDER_DPI`, `PAGE_RENDER_QUALITY`)

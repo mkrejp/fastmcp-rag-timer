@@ -57,9 +57,16 @@ from rag.vectorstore import open_qdrant, warmup_qdrant
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 MCP_TOOL_DOCS = {
-    "list_documents": "List RAG catalog documents (optional since= timestamp).",
-    "get_document_text": "Return processed full text for a document id.",
-    "get_document_chunks": "Return processed chunks JSON for a document id (off event loop).",
+    "list_documents": (
+        "List RAG catalog documents (optional since=, limit/offset, "
+        "filename/mime/status filters)."
+    ),
+    "get_document_text": (
+        "Return processed full text for a document id (optional char offset/limit)."
+    ),
+    "get_document_chunks": (
+        "Return processed chunks JSON for a document id (optional offset/limit)."
+    ),
     "get_document_images": "List extracted PDF images; optional include_figures adds pdf_figure clips.",
     "get_image": "Fetch one extracted image, pdf_figure PNG, or page render (inline or URL when large).",
     "get_page_image": "Render a full PDF page to JPEG (cached on disk).",

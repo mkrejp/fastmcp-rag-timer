@@ -257,6 +257,86 @@ def test_list_documents_since_via_mcp(client: TestClient) -> None:
     assert bad.startswith("Error list_documents:")
 
 
+def test_list_documents_limit_offset_and_filename_filter(client: TestClient) -> None:
+    """Paging returns an envelope; omitted limit keeps the bare catalog array."""
+    first = client.post(
+        "/upload",
+        files={"file": ("alpha.md", b"# Alpha villa notes", "text/markdown")},
+    )
+    second = client.post(
+        "/upload",
+        files={"file": ("beta.txt", b"Beta factory notes", "text/plain")},
+    )
+    assert first.status_code == 200
+    assert second.status_code == 200
+    _initialize(client)
+    all_docs = json.loads(_call_tool(client, "list_documents", {}, call_id=2))
+    assert isinstance(all_docs, list)
+    assert len(all_docs) == 2
+
+    paged = json.loads(
+        _call_tool(client, "list_documents", {"limit": 1, "offset": 0}, call_id=3)
+    )
+    assert paged["total"] == 2
+    assert paged["offset"] == 0
+    assert paged["limit"] == 1
+    assert len(paged["documents"]) == 1
+
+    md_only = json.loads(
+        _call_tool(client, "list_documents", {"filename": ".md"}, call_id=4)
+    )
+    assert isinstance(md_only, list)
+    assert len(md_only) == 1
+    assert str(md_only[0]["filename"]).endswith(".md")
+
+    none = json.loads(
+        _call_tool(
+            client,
+            "list_documents",
+            {"mime": "application/pdf"},
+            call_id=5,
+        )
+    )
+    assert none == []
+
+
+def test_search_markdown_reports_source_type_without_page(client: TestClient) -> None:
+    """Markdown hits must not be labelled pdf_chunk page 0."""
+    upload = client.post(
+        "/upload",
+        files={
+            "file": (
+                "fakt_kupka.md",
+                b"# Kupka tide notes for agent search\nPrague timer markdown.",
+                "text/markdown",
+            )
+        },
+    )
+    assert upload.status_code == 200
+    _initialize(client)
+    text = _call_tool(
+        client,
+        "search_domain_knowledge",
+        {"query": "Kupka tide", "limit": 2},
+        call_id=2,
+    )
+    assert "source_type=markdown" in text
+    assert "source_type=pdf_chunk" not in text
+    assert "page_number=" not in text
+    assert " page=" not in text
+    raw = _call_tool(
+        client,
+        "search_domain_knowledge",
+        {"query": "Kupka tide", "limit": 2, "format": "json"},
+        call_id=3,
+    )
+    hits = json.loads(raw)
+    assert hits
+    assert hits[0]["source_type"] == "markdown"
+    assert "page" not in hits[0]
+    assert "page_number" not in hits[0]
+
+
 def test_search_domain_knowledge_excludes_figures_before_topk(
     client: TestClient,
     fake_embed: Callable[[str], list[float]],
