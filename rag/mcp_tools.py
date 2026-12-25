@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 import anyio
@@ -45,6 +46,7 @@ from rag.image_delivery import (
     MISSING_IMAGE_FILE_MESSAGE,
     UNKNOWN_IMAGE_ID_MESSAGE,
     locate_global_image,
+    mime_for_image_path,
     resolve_image_delivery,
 )
 from rag.image_embed import embed_image_query, image_embedding_enabled
@@ -368,7 +370,7 @@ def _figure_item_with_url(
         "sha256": str(payload.get("image_sha256") or ""),
         "file_path": str(payload.get("file_path") or ""),
         "page_number": payload.get("page_number"),
-        "mime": "image/png",
+        "mime": mime_for_image_path(Path(str(payload.get("file_path") or ""))),
         "ocr_text": payload.get("ocr_text") or None,
         "ocr_confidence": payload.get("ocr_confidence"),
         "source_type": "pdf_figure",

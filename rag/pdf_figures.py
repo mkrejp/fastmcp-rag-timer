@@ -16,6 +16,8 @@ from rag.config import (
     resolve_figure_auto_check_min_confidence,
     resolve_figure_caption_max_gap,
     resolve_figure_context_max_chars,
+    resolve_figure_image_format,
+    resolve_figure_jpeg_quality,
     resolve_figure_max_per_doc,
     resolve_figure_min_area_ratio,
     resolve_figure_ocr_accept_confidence,
@@ -134,7 +136,8 @@ class BuiltFigure:
 
     figure_id: str
     payload: dict[str, Any]
-    png_bytes: bytes
+    image_bytes: bytes
+    extension: str
     skip_pdf_image_keys: set[tuple[int, int]]
 
 
@@ -600,6 +603,18 @@ def compute_verification(
     )
 
 
+def encode_figure(pix: Any, image_format: str, jpeg_quality: int) -> tuple[bytes, str]:
+    """Return ``(bytes, extension)`` of a rendered clip.
+
+    With ``jpeg`` the smaller file wins: line drawings are often smaller as PNG.
+    """
+    png = pix.tobytes("png")
+    if image_format != "jpeg":
+        return png, ".png"
+    jpeg = pix.tobytes("jpeg", jpg_quality=jpeg_quality)
+    return (jpeg, ".jpg") if len(jpeg) < len(png) else (png, ".png")
+
+
 def iterate_figure_records(
     pdf: PdfSource,
     *,
@@ -633,6 +648,8 @@ def iterate_figure_records(
         garbled_layer = _text_layer_garbled(doc)
         render_dpi = resolve_figure_render_dpi()
         ocr_dpi = resolve_figure_ocr_dpi()
+        image_format = resolve_figure_image_format()
+        jpeg_quality = resolve_figure_jpeg_quality()
         min_ratio = resolve_figure_min_area_ratio()
         max_figures = resolve_figure_max_per_doc()
         produced = 0
@@ -676,8 +693,10 @@ def iterate_figure_records(
             )
 
             render_pix = page.get_pixmap(clip=fitz.Rect(clipped), dpi=render_dpi)
-            png_bytes = render_pix.tobytes("png")
-            image_sha256 = _sha256(png_bytes)
+            image_bytes, extension = encode_figure(
+                render_pix, image_format, jpeg_quality
+            )
+            image_sha256 = _sha256(image_bytes)
             image_id = image_sha256[:16]
 
             ocr_text, ocr_raw, ocr_conf, ocr_words, ocr_source = _ocr_from_text_layer(
@@ -734,7 +753,7 @@ def iterate_figure_records(
                 tiled=placement.tiled,
                 image_id=image_id,
                 image_sha256=image_sha256,
-                file_path=f"processed/{doc_id}/images/{image_id}.png",
+                file_path=f"processed/{doc_id}/images/{image_id}{extension}",
                 render={"dpi": render_dpi, "clip": True},
                 figure_label=label,
                 figure_number=figure_number,
@@ -767,7 +786,8 @@ def iterate_figure_records(
             yield BuiltFigure(
                 figure_id=figure_id,
                 payload=payload,
-                png_bytes=png_bytes,
+                image_bytes=image_bytes,
+                extension=extension,
                 skip_pdf_image_keys=skip_keys,
             )
     finally:

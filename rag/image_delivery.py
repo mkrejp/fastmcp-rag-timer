@@ -38,7 +38,7 @@ def resolve_image_delivery(
 ) -> tuple[Path, str]:
     """Return ``(path, mime)`` for an extracted image, figure clip, or page render.
 
-    ``pdf_figure`` PNGs live under ``processed/{doc_id}/images/{image_id}.png``
+    ``pdf_figure`` clips live under ``processed/{doc_id}/images/`` as PNG or JPEG
     but are not listed in ``meta.images``. After id validation, fall back to
     that on-disk lookup when catalog metadata has no match.
     """
