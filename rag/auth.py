@@ -528,6 +528,15 @@ def require_load_access(request: Request) -> None:
     require_embed_access(request)
 
 
+def forbid_load_token(request: Request) -> None:
+    """Refuse ``RAG_LOAD_TOKEN`` with 403 on routes that carry their own auth."""
+    if classify_mcp_bearer(request.headers.get("authorization")) == "load":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_LOAD_TOKEN_FORBIDDEN_DETAIL,
+        )
+
+
 def require_embed_access(request: Request) -> None:
     """Allow embedding REST routes for a signed-in Google user or a valid bearer token.
 
