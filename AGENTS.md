@@ -37,8 +37,9 @@ Sibling repository (when checked out): `/agent/repos/TrailsAssemblage` — see i
 ## Repository docs
 
 - Architecture / connectivity: `docs/ARCHITECTURE.md`, `docs/CONNECTIVITY.md`
-- Split deploy: `docs/SPLIT_DEPLOY.md`
+- Split deploy: `docs/SPLIT_DEPLOY.md` (reader sleeps when idle; allow 3 min to wake)
 - Agent roles: `docs/AI_AGENTS.md`
+- Fleet service-down runbook (warmup 180 s, sleep ON, recovery test): `mkrejp/fleet-arch-docs` `docs/runbooks/service-down.md` (draft). Board: `fleet-howto`, `service-windows`.
 
 ## Fleet pace (the telegraph): rules for cloud agents
 

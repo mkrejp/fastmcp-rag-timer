@@ -15,6 +15,7 @@ Shared:
 
 - `MCP_API_TOKEN` / `RAG_API_TOKEN`
 - `MCP_READ_TOKEN` (optional; read-only `/mcp`)
+- `RAG_LOAD_TOKEN` (optional, ingester only; adds documents, cannot change or delete them)
 - `BGE_M3_NOVITA_API_KEY` (when query or ingest uses Novita; prepaid Model
   API, not Coding Plan)
 - `RAG_DATA_ROOT=/data/rag` + volume mount at `/data`

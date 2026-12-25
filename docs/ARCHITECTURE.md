@@ -225,17 +225,17 @@ From `rag/routes.py`, `rag/app.py`, `rag/google_oauth.py`, and `rag/admin_routes
 | --- | --- | --- | --- |
 | `GET` | `/health` | None | Liveness JSON: `status`, data root, embeddings, `app_mode`, `release_id`, `catalog_doc_count`, `qdrant_points`, `qdrant_backend`, `qdrant_ready`, `warm`, `scan_capped`, helper flags. **503** `degraded` when Qdrant is not ready or warmup is on and `warm` is false. No Novita/NVIDIA/OpenRouter calls or key material |
 | `GET` | `/node-info` | None | This instance (name, public URL, optional Railway service/region/environment), catalog of nodes with Czech roles (`ZÁPIS` / `ČTENÍ` / `STOP`). No secrets |
-| `POST` | `/upload` | Bearer MCP/RAG or Google | PDF, TXT, Markdown, JSON, or GeoJSON → persist + index |
+| `POST` | `/upload` | Bearer MCP/RAG, `RAG_LOAD_TOKEN` or Google | PDF, TXT, Markdown, JSON, or GeoJSON → persist + index |
 | `POST` | `/upload/init` | same as `/upload` | Start chunked session; returns `upload_id`, `chunk_size`, `chunk_count`, `expires_at` |
 | `PUT` | `/upload/{upload_id}/chunks/{index}` | same | Store one raw chunk; idempotent for identical bytes; optional `X-Chunk-SHA256` |
 | `GET` | `/upload/{upload_id}` | same | Progress (`received_indexes`, `bytes_received`, `complete`) |
 | `POST` | `/upload/{upload_id}/complete` | same | Verify whole-file SHA-256, assemble, ingest from the on-disk path, delete staging. `?async=1` or `Prefer: respond-async` → **202** `{job_id, status, status_url}` |
 | `GET` | `/upload/jobs/{job_id}` | same | Poll async complete: `processing` / `ready` / `failed` |
 | `DELETE` | `/upload/{upload_id}` | same | Abort staging; `204` or `404` |
-| `POST` | `/upload-pdf` | same as `/upload` | PDF-only alias |
+| `POST` | `/upload-pdf` | Bearer MCP/RAG or Google | PDF-only alias |
 | `POST` | `/upload-media` | Bearer MCP/RAG (410 by default) | Legacy store under `originals/{uuid}/`; **not** indexed; 50 MiB cap when enabled |
 | `POST` | `/ingest-json` | Bearer `RAG_API_TOKEN` | Body `{"url": "..."}`; fetch remote GeoJSON/JSON and index feature attributes (coordinates skipped) |
-| `GET` | `/documents` | Bearer MCP/RAG or `MCP_READ_TOKEN` | Catalog from `index.json`; 401/503 without token |
+| `GET` | `/documents` | Bearer MCP/RAG, `RAG_LOAD_TOKEN` or `MCP_READ_TOKEN` | Catalog from `index.json`; 401/503 without token |
 | `GET` | `/documents/{doc_id}` | same | Metadata |
 | `GET` | `/documents/{doc_id}/text` | same | Processed full text from disk (no re-parse, no embedding call) |
 | `PUT` | `/documents/{doc_id}/content` | same as `/upload` | Replace indexed text in place (same `doc_id`), archive previous version, re-chunk/re-embed. Required `reason`. `dry_run` previews. Identical content is a no-op. `200` / `400` / `404`; `401`/`503` |
@@ -327,7 +327,8 @@ Every `/mcp` HTTP request requires Bearer `MCP_API_TOKEN` or fallback `RAG_API_T
 (`McpBearerAuth`; 401 invalid, 503 unset). When `MCP_READ_TOKEN` is set, that Bearer is also
 accepted as read-only: `tools/list` matches the Reader column below and write `tools/call` is a
 JSON-RPC error with HTTP 403 (even if `APP_MODE` is `ingester` / `all`).
-`MCP_READ_TOKEN` never authorizes HTTP write routes.
+`MCP_READ_TOKEN` never authorizes HTTP write routes. `RAG_LOAD_TOKEN` is read-only on `/mcp` as well;
+over HTTP it may also upload.
 
 `register_mcp_tools(..., include_write_tools=...)` omits write tools entirely when `APP_MODE=reader` (`mcp_include_write_tools()`). `/api/admin/mcp` and `app.state.mcp_tools` list only registered names.
 
@@ -351,7 +352,7 @@ HTTP mutating routes follow the same split: reader returns **403** before handle
 Tool behavior:
 
 - `list_documents`: JSON of `storage.list_documents(since=)`, or `"No documents stored."` when the catalog is empty and `since` is omitted. `since` is an ISO-8601 timestamp compared inclusively to `uploaded_at`. Optional `limit` / `offset` page the list (`limit=0` means no cap) and then return `{total, offset, limit, documents}` instead of a bare array. Optional `filename` (substring), `mime`, and `status` filter the catalog; omitted filters keep the previous unfiltered default.
-- `get_document_text` / `get_document_chunks`: disk reads of processed artifacts; missing ID returns a not-found string. Optional `offset` / `limit` page by character (text) or chunk index (chunks); omitted (both 0) returns the previous full string / array. Paged calls return `{doc_id, total_chars|total, offset, limit, text|chunks}`.
+- `get_document_text` / `get_document_chunks`: disk reads of processed artifacts; missing ID returns a not-found string. Optional `offset` / `limit` page by character (text) or chunk index (chunks); omitted (both 0) returns the previous full string / array. `get_document_chunks` computes document-level coordinates once and runs off the event loop so `/health` stays responsive on large documents. Paged calls return `{doc_id, total_chars|total, offset, limit, text|chunks}`.
 - `get_document_images`: JSON of `DocumentMeta.images` plus optional public URL from `PUBLIC_BASE_URL`
 - `get_image`: inline MCP image up to 5 MiB; larger files return a fetch hint (`PUBLIC_BASE_URL/images/...` or a relative path)
 - `ingest_text`: if the filename is not a supported suffix, appends `.txt`; calls `ingest_bytes`; returns JSON, a structured `{error: ingest_busy, retry_after}` object when the ingest slot is full, or `"Error ingesting text: ..."`
@@ -454,8 +455,8 @@ Chunking: page segments are concatenated until over `DEFAULT_CHUNK_SIZE` (1000 c
 `rag.document_replace.replace_document_content` (HTTP `PUT /documents/{doc_id}/content` and restore):
 
 1. Reject unknown `doc_id` (404) and empty `reason` / `content` (400).
-2. Re-chunk the new UTF-8 text with the same `process_document` / `DEFAULT_CHUNK_SIZE` path. PDFs are processed as `.txt` so restore of extracted fulltext does not need valid PDF bytes. JSON/GeoJSON is parsed when valid.
-3. Identical processed-text SHA-256 returns `status: unchanged` (no version, no writes).
+2. Re-chunk the new UTF-8 text with the same `process_document` / `DEFAULT_CHUNK_SIZE` path. PDFs are processed as `.txt` so restore of extracted fulltext does not need valid PDF bytes; OCR page marker lines (`===== PAGE n =====`) set each chunk's page, otherwise it is 0. JSON/GeoJSON is parsed when valid.
+3. Identical processed-text SHA-256 returns `status: unchanged` (no version, no writes), except when marked PDF text gives other pages than the indexed chunks have.
 4. `dry_run=true` returns old/new hashes, chunk counts, `next_version`, `dropped_chunk_fields`, and `affected_locality_links` without writing.
 5. Archive current fulltext under `{RAG_DATA_ROOT}/versions/{doc_id}/vNNNN/` (`manifest.json` + `fulltext.txt`) and append `versions/{doc_id}/index.json`. Snapshots live only on this node's `{RAG_DATA_ROOT}` volume (not copied to the peer node).
 6. Embed with `get_ingest_embeddings` (same ingest backend as upload). Insert new `pdf_chunk` points with IDs `uuid5(NAMESPACE_URL, f"{doc_id}:g{generation}:{chunk_index}")`. These IDs are **not** `stable_point_id(doc_id, chunk_index)`; geo refine and locality denormalize fall back to payload `doc_id` + `chunk_index`.
@@ -669,6 +670,7 @@ See the table in [README.md](../README.md#configuration) for every env var and d
 | `RAG_API_TOKEN` | unset | Required for `/ingest-json`; fallback MCP/embed token |
 | `MCP_API_TOKEN` | unset | Preferred token for `/mcp` and embedding REST |
 | `MCP_READ_TOKEN` | unset | Optional read-only Bearer for `/mcp` only |
+| `RAG_LOAD_TOKEN` | unset | Optional load-only Bearer for the ingester: `/upload`, chunked upload and document reads. Cannot change or delete stored documents (403) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | unset | Enable `/ui` and `/api/admin` |
 
 Not configurable without code changes:
