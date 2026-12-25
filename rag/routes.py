@@ -27,7 +27,12 @@ from starlette.concurrency import run_in_threadpool
 
 from rag.accounting import accounting_source, get_global_store
 from rag.app_mode import app_mode_status
-from rag.auth import require_api_token, require_embed_access, require_read_access
+from rag.auth import (
+    require_api_token,
+    require_embed_access,
+    require_load_access,
+    require_read_access,
+)
 from rag.chat_helper import helper_public_status
 from rag.chunked_upload import (
     ChunkConflictError,
@@ -825,7 +830,7 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
         raise
 
 
-@router.post("/upload", dependencies=[Depends(require_embed_access)])
+@router.post("/upload", dependencies=[Depends(require_load_access)])
 async def upload_document(
     request: Request,
     file: UploadFile = File(...),
@@ -850,7 +855,7 @@ async def upload_document(
 
 @router.post(
     "/upload/init",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
     response_model=UploadInitResponse,
 )
 def upload_init(
@@ -887,7 +892,7 @@ def upload_init(
 
 @router.put(
     "/upload/{upload_id}/chunks/{index}",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
 )
 async def upload_chunk(
     upload_id: str,
@@ -918,7 +923,7 @@ async def upload_chunk(
 
 @router.get(
     "/upload/{upload_id}",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
     response_model=UploadStatusResponse,
 )
 def upload_status(upload_id: str, request: Request) -> UploadStatusResponse:
@@ -936,7 +941,7 @@ def upload_status(upload_id: str, request: Request) -> UploadStatusResponse:
 
 @router.post(
     "/upload/{upload_id}/complete",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
     response_model=None,
 )
 async def upload_complete(
@@ -992,7 +997,7 @@ async def upload_complete(
 
 @router.get(
     "/upload/jobs/{job_id}",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
 )
 def upload_job_status(job_id: str, request: Request) -> dict[str, Any]:
     """Poll an async ``/upload/{id}/complete`` job until ready or failed."""
@@ -1005,7 +1010,7 @@ def upload_job_status(job_id: str, request: Request) -> dict[str, Any]:
 
 @router.delete(
     "/upload/{upload_id}",
-    dependencies=[Depends(require_embed_access)],
+    dependencies=[Depends(require_load_access)],
     status_code=204,
 )
 def upload_abort(upload_id: str, request: Request) -> Response:

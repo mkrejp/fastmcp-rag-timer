@@ -13,18 +13,26 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from rag.config import resolve_api_token, resolve_mcp_read_token, resolve_mcp_token
+from rag.config import (
+    resolve_api_token,
+    resolve_load_token,
+    resolve_mcp_read_token,
+    resolve_mcp_token,
+)
 from rag.node_info import MCP_WRITE_TOOLS
 
 _log = logging.getLogger("rag.auth")
 
 _bearer = HTTPBearer(auto_error=False)
 
-McpAuthRole = Literal["write", "read"]
+McpAuthRole = Literal["write", "load", "read"]
 
 # JSON-RPC server-error range; paired with HTTP 403 for read-token write calls.
 JSONRPC_FORBIDDEN = -32003
 _READ_TOKEN_WRITE_TOOL_MESSAGE = "Read-only token cannot call write tools"
+_LOAD_TOKEN_FORBIDDEN_DETAIL = (
+    "Load-only token can add and read documents, but not use this route"
+)
 
 
 def require_api_token(
@@ -69,27 +77,41 @@ def bearer_matches(header_value: str | None, expected: str) -> bool:
 
 
 def mcp_auth_configured() -> bool:
-    """Return whether any ``/mcp`` bearer (write or read-only) is configured."""
-    return resolve_mcp_token() is not None or resolve_mcp_read_token() is not None
+    """Return whether any ``/mcp`` bearer (write, load-only, read-only) is configured."""
+    return any(
+        token is not None
+        for token in (
+            resolve_mcp_token(),
+            resolve_load_token(),
+            resolve_mcp_read_token(),
+        )
+    )
 
 
 def classify_mcp_bearer(header_value: str | None) -> McpAuthRole | None:
-    """Classify a Bearer header as write, read-only, or unmatched.
+    """Classify a Bearer header as write, load-only, read-only, or unmatched.
 
-    Write token (``MCP_API_TOKEN`` / ``RAG_API_TOKEN``) wins when both match.
-    Both configured tokens are compared with ``hmac.compare_digest``. Callers
-    must never log ``header_value``.
+    Write token (``MCP_API_TOKEN`` / ``RAG_API_TOKEN``) wins over the load-only
+    token (``RAG_LOAD_TOKEN``), which wins over ``MCP_READ_TOKEN``. All configured
+    tokens are compared with ``hmac.compare_digest``. Callers must never log
+    ``header_value``.
     """
     write_token = resolve_mcp_token()
+    load_token = resolve_load_token()
     read_token = resolve_mcp_read_token()
     write_ok = False
     if write_token is not None:
         write_ok = bearer_matches(header_value, write_token)
+    load_ok = False
+    if load_token is not None:
+        load_ok = bearer_matches(header_value, load_token)
     read_ok = False
     if read_token is not None:
         read_ok = bearer_matches(header_value, read_token)
     if write_ok:
         return "write"
+    if load_ok:
+        return "load"
     if read_ok:
         return "read"
     return None
@@ -376,6 +398,8 @@ class McpBearerAuth(_AsgiHttpMiddleware):
     When ``MCP_READ_TOKEN`` is set, that token is also accepted for read-only MCP:
     ``tools/list`` omits write tools and ``tools/call`` of a write tool is HTTP 403
     with a JSON-RPC error. ``MCP_READ_TOKEN`` is not used by embedding REST routes.
+    ``RAG_LOAD_TOKEN`` is read-only here too: MCP write tools change stored documents,
+    so loading goes through the upload routes only.
     """
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -473,8 +497,8 @@ class HttpReadAuthMiddleware(_AsgiHttpMiddleware):
 def require_read_access(request: Request) -> None:
     """Allow catalog and OpenAPI HTTP reads for a valid write or read-only bearer.
 
-    Accepts ``MCP_API_TOKEN`` / ``RAG_API_TOKEN`` or ``MCP_READ_TOKEN`` (same
-    classification as ``/mcp``). Fails closed when no bearer env is configured.
+    Accepts ``MCP_API_TOKEN`` / ``RAG_API_TOKEN``, ``RAG_LOAD_TOKEN`` or
+    ``MCP_READ_TOKEN`` (same classification as ``/mcp``). Fails closed when no bearer env is configured.
     """
     if not mcp_auth_configured():
         _log.warning(
@@ -493,16 +517,34 @@ def require_read_access(request: Request) -> None:
         )
 
 
+def require_load_access(request: Request) -> None:
+    """Allow routes that only add documents.
+
+    Accepts what :func:`require_embed_access` accepts, and the load-only bearer
+    ``RAG_LOAD_TOKEN``.
+    """
+    if classify_mcp_bearer(request.headers.get("authorization")) == "load":
+        return
+    require_embed_access(request)
+
+
 def require_embed_access(request: Request) -> None:
     """Allow embedding REST routes for a signed-in Google user or a valid bearer token.
 
     Only ``MCP_API_TOKEN`` / ``RAG_API_TOKEN`` are accepted. ``MCP_READ_TOKEN``
     never authorizes these HTTP routes (uploads, deletes, metadata, images).
+    ``RAG_LOAD_TOKEN`` gets 403 here; the upload routes use
+    :func:`require_load_access` instead.
     """
     if "session" in request.scope and isinstance(
         request.session.get("google_user"), dict
     ):
         return
+    if classify_mcp_bearer(request.headers.get("authorization")) == "load":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=_LOAD_TOKEN_FORBIDDEN_DETAIL,
+        )
     expected = resolve_mcp_token()
     if expected is None:
         _log.warning("MCP_API_TOKEN/RAG_API_TOKEN not set; rejecting embedding request")
