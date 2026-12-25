@@ -60,7 +60,7 @@ To free the embedded Qdrant lock while keeping `/data` mounted:
    `scripts/rag-apply-release.sh`.
 4. Restore start command + healthcheck; `railway down` the cold ingester.
 
-The warm reader is down for that sleep window (volume deploy cutover). Copy release
+The reader is down for that `sleep infinity` window (volume deploy cutover). Copy release
 dirs with `scp` via `ssh.railway.com` or `railway volume files` — not app Bearer
 tokens. Baseline seed: copy `/data/rag` after processes are stopped (embedded
 snapshots are unavailable). Full runbook: `docs/SPLIT_DEPLOY.md`.
