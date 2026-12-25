@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -17,6 +18,8 @@ from fastapi.testclient import TestClient
 
 from rag.read_lock import (
     DEFAULT_FULLTEXT_READ_WAIT_SEC,
+    MAX_FULLTEXT_READ_CONCURRENCY,
+    MAX_FULLTEXT_READ_WAIT_SEC,
     FulltextReadBusyError,
     async_fulltext_read_slot,
     fulltext_read_slot,
@@ -24,6 +27,7 @@ from rag.read_lock import (
     reset_fulltext_read_gate,
     resolve_fulltext_read_concurrency,
     resolve_fulltext_read_wait_sec,
+    run_heavy_read,
 )
 from tests.conftest import AUTH_HEADERS, patched_embeddings
 from tests.test_mcp_search import _call_tool, _initialize
@@ -315,3 +319,99 @@ def test_async_slot_timeout_and_cancel_release(monkeypatch: MonkeyPatch) -> None
 
     anyio.run(_main)
     assert fulltext_reads_in_flight() == 0
+
+
+@pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "1e999", "-1", "junk"])
+def test_unbounded_wait_values_fall_back_to_default(
+    raw: str, monkeypatch: MonkeyPatch
+) -> None:
+    """No configured value can make a caller wait without limit."""
+    monkeypatch.setenv("RAG_FULLTEXT_READ_WAIT_SEC", raw)
+    assert resolve_fulltext_read_wait_sec() == DEFAULT_FULLTEXT_READ_WAIT_SEC
+
+
+def test_wait_and_concurrency_are_capped(monkeypatch: MonkeyPatch) -> None:
+    """Oversized settings are clamped."""
+    monkeypatch.setenv("RAG_FULLTEXT_READ_WAIT_SEC", "1e9")
+    monkeypatch.setenv("RAG_FULLTEXT_READ_CONCURRENCY", "1000000")
+    assert resolve_fulltext_read_wait_sec() == MAX_FULLTEXT_READ_WAIT_SEC
+    assert resolve_fulltext_read_concurrency() == MAX_FULLTEXT_READ_CONCURRENCY
+
+
+def test_native_cancel_keeps_slot_until_worker_ends(monkeypatch: MonkeyPatch) -> None:
+    """``Task.cancel`` must not let a second read overlap the running worker."""
+    monkeypatch.setenv("RAG_FULLTEXT_READ_WAIT_SEC", "0")
+    started, finish = Event(), Event()
+
+    def _slow() -> None:
+        started.set()
+        finish.wait(timeout=8)
+
+    async def _main() -> None:
+        task = asyncio.create_task(run_heavy_read(_slow))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert fulltext_reads_in_flight() == 1
+        with pytest.raises(FulltextReadBusyError):
+            await run_heavy_read(lambda: None)
+        finish.set()
+        while fulltext_reads_in_flight():
+            await asyncio.sleep(0.01)
+        assert await run_heavy_read(lambda: "free") == "free"
+
+    asyncio.run(_main())
+
+
+def test_cancel_before_worker_starts_frees_slot() -> None:
+    """A read cancelled while waiting for a thread never runs and frees its slot."""
+    ran: list[bool] = []
+
+    async def _main() -> None:
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        limiter.total_tokens = 1
+        async with limiter:
+            task = asyncio.create_task(run_heavy_read(lambda: ran.append(True)))
+            await asyncio.sleep(0.05)
+            assert fulltext_reads_in_flight() == 1
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert fulltext_reads_in_flight() == 0
+
+    asyncio.run(_main())
+    assert ran == []
+
+
+def test_full_queue_is_busy_at_once(monkeypatch: MonkeyPatch) -> None:
+    """A caller beyond the queue limit does not wait."""
+    monkeypatch.setattr("rag.read_lock.MAX_FULLTEXT_READ_WAITERS", 0)
+
+    async def _main() -> None:
+        async with async_fulltext_read_slot():
+            with anyio.fail_after(1):
+                with pytest.raises(FulltextReadBusyError):
+                    await run_heavy_read(lambda: None)
+
+    anyio.run(_main)
+    assert fulltext_reads_in_flight() == 0
+
+
+def test_http_text_log_omits_document_id(
+    client: TestClient,
+    caplog: LogCaptureFixture,
+) -> None:
+    """The full-text HTTP log line carries no document id."""
+    upload = client.post(
+        "/upload", files={"file": ("probe.txt", b"id probe", "text/plain")}
+    )
+    assert upload.status_code == 200
+    doc_id = upload.json()["doc_id"]
+    with caplog.at_level(logging.INFO, logger="rag"):
+        caplog.clear()
+        assert client.get(f"/documents/{doc_id}/text").status_code == 200
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("rag")]
+    assert any("/documents/{doc_id}/text" in line for line in lines), lines
+    assert not any(doc_id in line for line in lines), lines

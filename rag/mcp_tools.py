@@ -68,8 +68,8 @@ from rag.processing import is_supported_filename
 from rag.provenance_meta import attach_image_api_fields, build_image_delivery_urls
 from rag.read_lock import (
     FulltextReadBusyError,
-    async_fulltext_read_slot,
     fulltext_read_busy_body,
+    run_heavy_read,
 )
 from rag.search_context import (
     build_document_context,
@@ -372,12 +372,9 @@ async def _run_heavy_read(
     """Run a heavy read tool off the event loop, behind the shared read gate."""
     started = time.perf_counter()
     try:
-        async with async_fulltext_read_slot():
-            return await anyio.to_thread.run_sync(
-                lambda: _run_mcp_tool(
-                    tool, request_chars=request_chars, source=None, fn=fn
-                )
-            )
+        return await run_heavy_read(
+            lambda: _run_mcp_tool(tool, request_chars=request_chars, source=None, fn=fn)
+        )
     except FulltextReadBusyError as exc:
         payload = json.dumps(fulltext_read_busy_body(exc), ensure_ascii=False)
         _record_mcp(

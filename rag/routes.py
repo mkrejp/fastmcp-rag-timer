@@ -98,10 +98,10 @@ from rag.processing import is_supported_filename
 from rag.publish.release_state import read_release_state
 from rag.read_lock import (
     FulltextReadBusyError,
-    async_fulltext_read_slot,
     fulltext_read_busy_body,
     fulltext_reads_in_flight,
     resolve_fulltext_read_concurrency,
+    run_heavy_read,
 )
 from rag.remote import (
     RemoteFetchError,
@@ -1178,8 +1178,7 @@ async def list_documents_http(request: Request) -> Response:
         def _work() -> bytes:
             return _encode_json({"documents": _storage(request).list_documents()})
 
-        async with async_fulltext_read_slot():
-            encoded = await run_in_threadpool(_work)
+        encoded = await run_heavy_read(_work)
         duration_ms = (time.perf_counter() - started) * 1000
         logger.info(
             "HTTP GET /documents duration_ms=%.1f response_bytes=%d",
@@ -1358,8 +1357,7 @@ async def get_document_text_http(doc_id: str, request: Request) -> Response:
         return _encode_json(payload), len(text.encode("utf-8"))
 
     try:
-        async with async_fulltext_read_slot():
-            result = await run_in_threadpool(_work)
+        result = await run_heavy_read(_work)
     except FulltextReadBusyError as exc:
         _record_http(route="documents_text", ok=False, error="fulltext_read_busy")
         raise HTTPException(
@@ -1373,8 +1371,7 @@ async def get_document_text_http(doc_id: str, request: Request) -> Response:
     encoded, response_bytes = result
     duration_ms = (time.perf_counter() - started) * 1000
     logger.info(
-        "HTTP GET /documents/%r/text duration_ms=%.1f response_bytes=%d",
-        doc_id,
+        "HTTP GET /documents/{doc_id}/text duration_ms=%.1f response_bytes=%d",
         duration_ms,
         response_bytes,
     )
