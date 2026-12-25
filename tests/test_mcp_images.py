@@ -15,6 +15,7 @@ from qdrant_client.models import PointStruct
 
 from rag.config import COLLECTION_NAME
 from rag.image_visibility import IMAGE_BINARY_DENIED_DETAIL
+from rag.mcp_tools import _figure_item_with_url
 from rag.payloads import stable_figure_point_id
 from rag.storage import RagStorage
 from rag.vectorstore import build_named_vector
@@ -356,3 +357,15 @@ def test_mcp_get_image_denied_when_restricted(client: TestClient) -> None:
         if isinstance(block, dict) and block.get("type") == "image"
     ]
     assert not image_blocks
+
+
+@pytest.mark.parametrize(
+    ("name", "mime"), [("a.jpg", "image/jpeg"), ("a.png", "image/png")]
+)
+def test_figure_item_reports_the_mime_of_its_file(name: str, mime: str) -> None:
+    """A figure stored as JPEG must not be announced as PNG."""
+    payload = {
+        "image_id": FIGURE_IMAGE_ID,
+        "file_path": f"processed/{DOC_ID}/images/{name}",
+    }
+    assert _figure_item_with_url(DOC_ID, payload)["mime"] == mime

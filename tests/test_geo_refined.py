@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from rag.geo_index import MAX_GEO_BATCH_SIZE, coerce_geo_batch_items
 from rag.geo_refined import (
     GeoRefinedPayloadError,
@@ -181,6 +182,49 @@ def test_original_lat_lon_reads_souradnice_and_nested_gps() -> None:
         }
     )
     assert refined_hides_original is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "aby chunky nedědily souřadnice vzdálených lokalit. Schválil 2026-12-24 00:15 CET.",
+        "**Souřadnice:** neuvedeno\n**Přístup:** kramerius; ověřeno 2026-12-24\n\n## 12",
+        "Souřadnice GPS pocházejí z OSM.\n\nověřeno 2026-12-24 00:18",
+        "GPS: zpresneno (≤30 m), vydáno 24. 12. 2026, s. 12 34",
+        "Souřadnice neuvedeny. " + "x" * 100 + " verze 3.2 4.1",
+        "ověřeno 2026-12-24",
+    ],
+)
+def test_original_lat_lon_ignores_dates_and_text_without_coords(text: str) -> None:
+    """Dates and integers after a coordinate word must not become GPS."""
+    assert original_lat_lon({"text": text}) is None
+    assert original_lat_lon({"fulltext": text}) is None
+
+
+def test_original_lat_lon_skips_date_after_label_and_keeps_later_pair() -> None:
+    """A label without a pair must not hide a real pair further on."""
+    text = (
+        "Souřadnice GPS ověřeny 2026-12-24 00:15.\n"
+        + "x" * 100
+        + "\n**Souřadnice:** 50.2070551, 15.8244549 (OSM)"
+    )
+    assert original_lat_lon({"text": text}) == (50.2070551, 15.8244549)
+
+
+def test_original_lat_lon_fulltext_with_several_places_is_ambiguous() -> None:
+    """Chunks without coords must not inherit another object's location."""
+    fulltext = (
+        "**Souřadnice:** 50.2070551, 15.8244549\n\n"
+        "**Souřadnice:** 50.5162024, 15.4866678\n"
+    )
+    chunk = {"text": "**Souřadnice:** neuvedeno, ověřeno 2026-12-24"}
+    geo = preferred_geo(chunk, fallback={"fulltext": fulltext})
+    assert (geo["lat"], geo["lon"], geo["geo_source"]) == (None, None, None)
+    own = preferred_geo(
+        {"text": "Souřadnice: 49.5523777, 17.6821498"},
+        fallback={"fulltext": fulltext},
+    )
+    assert (own["lat"], own["lon"]) == (49.5523777, 17.6821498)
 
 
 def test_coerce_geo_batch_items_enforces_max_and_shape() -> None:

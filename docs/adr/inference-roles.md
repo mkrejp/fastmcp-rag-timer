@@ -39,6 +39,11 @@ A **bounded** ingester exception is optional `pdf_figure` LLM summaries
 Chat is **off by default** and daily-capped. Generation for hunting and coding
 still happens **outside** this process (Cursor), against **GitHub**.
 
+**Proposed amendment (2026-12-18, not yet accepted):** [InferenceBay](../inference-bay.md)
+adds Hetzner as a second BGE-M3 source for ingest, and Hetzner or Gemini for
+optional figure captions. It is off until a chain is configured. Reader search,
+rerank and Trails are unchanged.
+
 ## 2. Why
 
 - Vercel AI Gateway has **no** `baai/bge-m3`. Query and ingest vectors must stay

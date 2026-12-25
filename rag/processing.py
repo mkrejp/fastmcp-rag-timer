@@ -4,18 +4,28 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from pypdf import PdfReader
 
 from rag.geojson import geojson_to_records
+from rag.text_repair import looks_garbled, repair_czech_mac
 
 DEFAULT_CHUNK_SIZE = 1000
 
 TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".text"}
 PDF_EXTENSIONS = {".pdf"}
 JSON_EXTENSIONS = {".json", ".geojson"}
+
+# OCR page marker line, e.g. ``===== PAGE 12 ((3)) issue=1 pid=uuid:... =====``
+# or ``----- PAGE 12 pid=... -----``. The number is the 1-based PDF page.
+_PAGE_MARKER_RE = re.compile(
+    r"^(?P<rule>={3,}|-{3,})[ \t]*PAGE[ \t]+(?P<page>[1-9][0-9]{0,4})\b"
+    r"[^\r\n]*(?P=rule)[ \t]*\r?$",
+    re.MULTILINE,
+)
 
 
 def guess_mime(filename: str) -> str:
@@ -63,6 +73,12 @@ def extract_pdf_text(
         pages.append({"page": page_num, "text": text})
         if text:
             parts.append(text)
+    # Decide per document: a garbled font shows up on every page, while a
+    # short page alone may lack enough evidence.
+    if looks_garbled("\n".join(parts)):
+        for entry in pages:
+            entry["text"] = repair_czech_mac(entry["text"])
+        parts = [e["text"] for e in pages if e["text"]]
     fulltext = "\n".join(parts).strip()
     return fulltext, pages
 
@@ -178,6 +194,41 @@ def chunk_text(
         stripped = piece.strip()
         if stripped:
             chunks.append({"index": len(chunks), "text": stripped, "page": 0})
+    return chunks
+
+
+def split_page_markers(text: str) -> list[dict[str, Any]]:
+    """Split OCR text on its page marker lines into 0-based page segments.
+
+    Marker lines are left out of the segment text. Text before the first
+    marker joins the first page. Returns an empty list when there are no
+    markers or their numbers are not strictly increasing, because the pages
+    cannot be trusted then.
+    """
+    markers = list(_PAGE_MARKER_RE.finditer(text))
+    numbers = [int(marker["page"]) for marker in markers]
+    if not markers or any(b <= a for a, b in zip(numbers, numbers[1:])):
+        return []
+    starts = [marker.end() for marker in markers]
+    ends = [marker.start() for marker in markers[1:]] + [len(text)]
+    segments = [
+        {"page": number - 1, "text": text[start:end].strip()}
+        for number, start, end in zip(numbers, starts, ends, strict=True)
+    ]
+    preamble = text[: markers[0].start()].strip()
+    if preamble:
+        segments[0]["text"] = f"{preamble}\n{segments[0]['text']}".strip()
+    return segments
+
+
+def chunk_page_segments(
+    segments: list[dict[str, Any]], *, chunk_size: int = DEFAULT_CHUNK_SIZE
+) -> list[dict[str, Any]]:
+    """Chunk each page on its own so every chunk belongs to exactly one page."""
+    chunks: list[dict[str, Any]] = []
+    for segment in segments:
+        for chunk in chunk_text(str(segment["text"]), chunk_size=chunk_size):
+            chunks.append({**chunk, "index": len(chunks), "page": int(segment["page"])})
     return chunks
 
 

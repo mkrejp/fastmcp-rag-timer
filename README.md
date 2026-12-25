@@ -77,7 +77,11 @@ in any backup or restore of `/data/rag`. Long-term backup **target** is Hugging 
 | `OPENROUTER_API_KEY` | unset | OpenRouter inference key (Cloud Agent development and planning). Not used for BGE-M3 embeddings |
 | `OPENROUTER_MANAGEMENT_KEY` | unset | OpenRouter management key for attaching NVIDIA / Novita BYOK. Not used for chat or embeddings |
 | `OPENROUTER_MODEL` | unset | Optional OpenRouter catalog model ID for development calls |
-| `FIGURE_SUMMARY_LLM` | `off` | RAGloader/ingester figure captions: `off` (default), `novita`, or `openrouter` (richer grounded visitor caption). Does not change BGE-M3 ingest embeddings |
+| `FIGURE_IMAGE_FORMAT` | `png` | How figure clips are stored: `png` or `jpeg`. With `jpeg` the smaller of both files is kept, which saves much disk on scans. Reindexing a document in the other format changes the IDs of its figures |
+| `FIGURE_JPEG_QUALITY` | `80` | JPEG quality of figure clips, 40 to 95 |
+| `FIGURE_SUMMARY_LLM` | `off` | RAGloader/ingester figure captions: `off` (default), `novita`, `openrouter`, or `bay` (InferenceBay chain) (richer grounded visitor caption). Does not change BGE-M3 ingest embeddings |
+| `INFERENCE_EMBED_CHAIN` / `INFERENCE_CHAT_CHAIN` | unset | Ordered provider failover for ingest embeddings / figure captions (`FIGURE_SUMMARY_LLM=bay`): Hetzner, Novita, Gemini and others. See [InferenceBay](docs/inference-bay.md) |
+| `HETZNER_INFERENCE_TOKEN` | unset | Hetzner Inference API token, used only by InferenceBay |
 | `FIGURE_SUMMARY_LLM_PROVIDER` | `novita` | OpenRouter `provider.only` when figure LLM is `openrouter`: `novita` or `nvidia` |
 | `FIGURE_SUMMARY_LLM_MODEL` | unset | Optional catalog ID for figure LLM (`z-ai/glm-4.6` when OpenRouter mode is on and this is unset) |
 | `BGE_M3_NOVITA_API_KEY` | unset | Preferred Novita API credential for ingest embeddings |
@@ -93,6 +97,7 @@ in any backup or restore of `/data/rag`. Long-term backup **target** is Hugging 
 | `RAG_API_TOKEN` | unset | Required Bearer token for `POST /ingest-json`; fallback token for `/mcp` and embedding REST routes |
 | `MCP_API_TOKEN` | unset | Preferred Bearer token for `/mcp` and embedding REST routes (wins over `RAG_API_TOKEN`) |
 | `MCP_READ_TOKEN` | unset | Optional read-only Bearer for `/mcp` only (`tools/list` omits write tools; write `tools/call` is JSON-RPC 403). Does not authorize HTTP write routes |
+| `RAG_LOAD_TOKEN` | unset | Optional load-only Bearer for the ingester: `/upload`, chunked upload and document reads. Cannot change or delete stored documents (403) |
 | `RAG_SYNC_TOKEN` | unset | Bearer for reader live diff-push API (`/sync/v1/*`); unset → routes return 404 |
 | `RAG_SYNC_TOKEN_PREVIOUS` | unset | Optional previous Bearer accepted during token rotation |
 | `RAG_SYNC_URL` | unset | Reader origin for ingester live push (e.g. `https://reader.example.com`) |
@@ -158,7 +163,7 @@ refreshes the cache. A ring lands within the fleet's 5-minute budget.
 | `query` | `EMBEDDING_PROVIDER_QUERY` / `SEARCH` | Applied only if the provider is usable in this process: `fastembed` must be installed (it is not in the reader image), and `novita` needs a Novita key. Both are BGE-M3 1024-dim, so the index stays valid. |
 | `rerank` | `CHAT_HELPER_RERANK` | Daily caps still apply. |
 | `chat` | `CHAT_HELPER_CHAT` | Daily caps and the gateway key requirement still apply. |
-| `figure` | `FIGURE_SUMMARY_LLM` | `off` / `novita` / `openrouter`. |
+| `figure` | `FIGURE_SUMMARY_LLM` | `off` / `novita` / `openrouter`. With `FIGURE_SUMMARY_LLM=bay`, `off` stops captions and any other value runs the InferenceBay chain. |
 
 | Env | Role |
 | --- | --- |
@@ -211,8 +216,10 @@ Embedding REST routes (multipart upload, chunked upload, PDF alias, images, dele
   `license_id`, `attribution_text`, `license_status`, `media_asset_id`, `caption`) matched by
   `image_id` (optional `page` / `crop_index`); no re-embed; same auth as `DELETE`. Unknown
   `image_id` values are reported per item. Approved policy (ADR §2.2, 2026-12-03): image bytes may be served when
-  attribution is complete, including `license_id=Copyright`. **Implementation gap:** `GET /images/...` still returns
-  **403** for `license_id` `Copyright` / `Unknown` and empty/hidden `license_status` ([`image_visibility.py`](rag/image_visibility.py)).
+  attribution is complete, including `license_id=Copyright`. Implemented in #93
+  (`image_binary_serving_allowed()` in [`image_visibility.py`](rag/image_visibility.py)): `GET /images/...` returns **403**
+  for empty/`quarantine`/`takedown`/`restricted` `license_status`, for `Copyright` / `Unknown` / `CC-BY-NC*` /
+  `CC-BY-ND*` / `pd_us` without `attribution_text`, and for `Permission` without evidence URL and attribution.
 - `POST /documents/{doc_id}/supersede` — atomically link this document as superseded by `new_doc_id`
   (sets both sides + `doc_status=superseded`; optional `correction_note`)
 - `POST /documents/{doc_id}/unsupersede` — atomically remove that link from both documents (`doc_status` is deleted only when it is `superseded`)
@@ -319,7 +326,10 @@ are updated in place. **`locality_links` rows are not deleted**; the response in
 `affected_locality_links`. Those links still point at ingest-time chunk UUIDs, so they need a
 later re-link. After replace, live chunk IDs are `uuid5(doc_id:g{generation}:{chunk_index})` and
 no longer equal `stable_point_id(doc_id, chunk_index)`. PDF originals stay on disk; this endpoint
-replaces extracted/indexed text, not PDF bytes. Text and successfully parsed JSON originals are
+replaces extracted/indexed text, not PDF bytes. For a PDF, OCR page marker lines
+(`===== PAGE 12 ... =====` or `----- PAGE 12 ... -----`, 1-based PDF page, strictly increasing) set
+each chunk's `page_number`; the marker lines stay in the full text but not in the chunks. Without
+usable markers every chunk gets page 0, so check `pages_indexed` in the `dry_run` response first. Text and successfully parsed JSON originals are
 overwritten to match the new content.
 
 Replace, restore, `PATCH /documents/{doc_id}/metadata`, and `DELETE /documents/{doc_id}` share a
@@ -330,7 +340,8 @@ replicated.
 Required: same Bearer (or Google session) as `POST /upload` / `DELETE`, and a non-empty `reason`
 (JSON body or query param). `dry_run=true` returns old/new hashes, chunk counts, `next_version`,
 `dropped_chunk_fields`, and `affected_locality_links` without writing. Identical content returns
-`{"status":"unchanged",...}` and does not create a version. Unknown `doc_id`: **404**. Missing
+`{"status":"unchanged",...}` and does not create a version, unless it is marked PDF text whose
+pages differ from the indexed ones: then the chunks are rebuilt with the right pages. Unknown `doc_id`: **404**. Missing
 reason: **400**. Missing/invalid token: **401**.
 
 ```bash
@@ -445,8 +456,7 @@ on that page) are extra constraints. Allowed fields: `source_url`, `license_id`,
 `attribution_text`, `license_status`, `media_asset_id`, `caption`. Unknown `image_id` values
 are returned as `not_found` items; the rest of the batch still applies. Repeating the same
 body is idempotent (`unchanged`). Setting provenance does not by itself change §2.2 policy (attributed `Copyright` may be
-hostable). **Implementation gap:** `GET /images/{doc_id}/{image_id}` still returns **403** for empty/hidden
-`license_status` or `license_id` `Copyright` / `Unknown` until `image_binary_serving_allowed()` matches ADR §2.2.
+hostable). The serving gate was aligned with ADR §2.2 in #93: `GET /images/{doc_id}/{image_id}` returns **403** only for empty/hidden `license_status` or when the required `attribution_text` (or `Permission` evidence) is missing.
 
 MCP `update_figure_metadata` mirrors this. Search hits (`search_domain_knowledge` JSON,
 `search_with_context`, `get_document_chunks`, `get_document_images` figures) always expose
@@ -744,6 +754,10 @@ Endpoint: `https://rag-timer-00001-production.up.railway.app/mcp/` (Streamable H
 Auth: the **whole `/mcp` endpoint** requires `Authorization: Bearer <token>`.
 The write token comes from `MCP_API_TOKEN`; if that is unset, `RAG_API_TOKEN` is used.
 When `MCP_READ_TOKEN` is set, `/mcp` also accepts that token as **read-only**: `tools/list` returns only read tools, and `tools/call` of any write tool is a JSON-RPC error with HTTP **403**, including on `APP_MODE=ingester`. `MCP_READ_TOKEN` does not authorize HTTP write routes (`/upload`, `/upload-pdf`, document mutations, `/ingest-json`, `/sync/v1/*`, `/api/admin/*`).
+`RAG_LOAD_TOKEN` is for an agent that only adds documents. It opens `POST /upload`, the chunked upload routes and the document read routes.
+Every route that changes or deletes a stored document, and `GET /images/...`, answers **403**; `/upload-pdf` and `/ingest-json` stay closed too.
+`/mcp` treats it as read-only, because the MCP write tools can change stored documents.
+Uploading a file that is already stored returns the stored document unchanged; a file whose earlier load failed is loaded again. Set it on the ingester only, with a value of its own.
 If neither write token is set and `MCP_READ_TOKEN` is also unset, `/mcp` and the embedding REST routes (`/upload`, chunked upload, `/upload-pdf`, `GET /images/...`, `PATCH`/`DELETE /documents/{doc_id}`, `PUT /documents/{doc_id}/content`, versions) fail closed with 503 and log a warning.
 Those embedding REST routes also accept a signed-in Google session, which the console uses.
 `POST /ingest-json` requires `RAG_API_TOKEN` specifically (not the MCP token, unless they are the same value). Tokens are compared in constant time and are never logged.

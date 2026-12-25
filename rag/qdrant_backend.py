@@ -387,16 +387,22 @@ def is_placeholder_image_vector(vector: Sequence[Any] | None) -> bool:
     """Return whether ``vector`` is the local-mode dummy ``ones(512)`` filler.
 
     qdrant-client embedded storage materializes a missing ``image_vector`` as
-    all-ones. Server mode must omit that named vector instead of allocating it.
+    all-ones. Since 1.21 it stores cosine vectors at unit length, so the filler
+    reads back as ``1 / sqrt(512)`` in every place. Server mode must omit that
+    named vector instead of allocating it.
     """
     if vector is None:
         return True
     if len(vector) != IMAGE_EMBEDDING_DIM:
         return False
     try:
-        return all(abs(float(value) - 1.0) < 1e-6 for value in vector)
+        values = [float(value) for value in vector]
     except (TypeError, ValueError):
         return False
+    return any(
+        all(abs(value - filler) < 1e-6 for value in values)
+        for filler in (1.0, IMAGE_EMBEDDING_DIM**-0.5)
+    )
 
 
 def make_qdrant_client(qdrant_dir: Path | str) -> QdrantClient:

@@ -19,6 +19,7 @@ from rag.config import (
 from rag.logging_setup import get_logger
 from rag.ocr import tesseract_is_available
 from rag.storage import RagStorage
+from rag.text_repair import garble_czech_mac, looks_garbled, repair_czech_mac
 
 logger = get_logger("rag.pdf_pages")
 
@@ -134,14 +135,23 @@ def _search_text_layer(
     page_height: float,
     max_hits: int,
     method: str,
+    garbled: bool = False,
 ) -> list[dict[str, Any]]:
-    """Run ``page.search_for`` and return normalized highlight dicts."""
+    """Run ``page.search_for`` and return normalized highlight dicts.
+
+    With ``garbled`` the text layer holds Mac Roman look-alikes of Czech
+    letters, so the query is also searched in that form.
+    """
     highlights: list[dict[str, Any]] = []
-    for rect in page.search_for(query):
-        if len(highlights) >= max_hits:
-            break
-        box = _normalize_rect(rect, page_width, page_height)
-        highlights.append({**box, "text": query, "method": method})
+    needles = [query]
+    if garbled:
+        needles += [v for v in garble_czech_mac(query) if v != query]
+    for needle in needles:
+        for rect in page.search_for(needle):
+            if len(highlights) >= max_hits:
+                return highlights
+            box = _normalize_rect(rect, page_width, page_height)
+            highlights.append({**box, "text": query, "method": method})
     return highlights
 
 
@@ -152,6 +162,7 @@ def _search_text_layer_words(
     page_width: float,
     page_height: float,
     max_hits: int,
+    garbled: bool = False,
 ) -> list[dict[str, Any]]:
     """Match query tokens against ``get_text('words')`` with diacritic folding."""
     q_norm = strip_diacritics(query).casefold().strip()
@@ -165,6 +176,8 @@ def _search_text_layer_words(
             continue
         x0, y0, x1, y1, token, *_rest = word
         token_str = str(token or "")
+        if garbled:
+            token_str = repair_czech_mac(token_str)
         t_norm = strip_diacritics(token_str).casefold()
         if not t_norm:
             continue
@@ -329,13 +342,19 @@ def get_page_highlights(
         page_width = float(page.rect.width)
         page_height = float(page.rect.height)
         trimmed = query.strip()
+        garbled = False
         if trimmed:
+            try:
+                garbled = looks_garbled(page.get_text() or "")
+            except Exception:
+                garbled = False
             highlights.extend(
                 _search_text_layer(
                     page,
                     trimmed,
                     page_width=page_width,
                     page_height=page_height,
+                    garbled=garbled,
                     max_hits=max_hits,
                     method="text_layer",
                 )
@@ -349,6 +368,7 @@ def get_page_highlights(
                             folded,
                             page_width=page_width,
                             page_height=page_height,
+                    garbled=garbled,
                             max_hits=max_hits - len(highlights),
                             method="text_layer_normalized",
                         )
@@ -363,6 +383,7 @@ def get_page_highlights(
                             part,
                             page_width=page_width,
                             page_height=page_height,
+                    garbled=garbled,
                             max_hits=max_hits - len(highlights),
                             method="text_layer_word",
                         )
@@ -381,6 +402,7 @@ def get_page_highlights(
                             folded_part,
                             page_width=page_width,
                             page_height=page_height,
+                    garbled=garbled,
                             max_hits=max_hits - len(highlights),
                             method="text_layer_word_normalized",
                         )
@@ -394,6 +416,7 @@ def get_page_highlights(
                         trimmed,
                         page_width=page_width,
                         page_height=page_height,
+                    garbled=garbled,
                         max_hits=max_hits - len(highlights),
                     )
                 )

@@ -315,7 +315,14 @@ class AccountingStore:
             _merge_embed_counters(emb, **deltas)
             _merge_embed_counters(by_source, **deltas)
             if count_outbound:
-                outbound = day["outbound"]["novita_embeddings"]
+                name = (
+                    "novita_embeddings"
+                    if provider in (None, "novita")
+                    else f"bay_{provider}_embeddings"
+                )
+                outbound = day["outbound"].setdefault(
+                    name, {"calls": 0, "errors": 0, "latency_ms_sum": 0}
+                )
                 _add_ints(outbound, "calls", 1)
                 if not ok:
                     _add_ints(outbound, "errors", 1)
@@ -424,7 +431,7 @@ class AccountingStore:
         total_tokens: int = 0,
     ) -> None:
         """Record one outbound connection (non-embedding)."""
-        if target not in OUTBOUND_TARGETS:
+        if target not in OUTBOUND_TARGETS and not target.startswith("bay_"):
             target = "remote_fetch"
         date = utc_today()
         with self._lock:

@@ -181,6 +181,10 @@ def test_payload_index_schema_on_disk_in_server() -> None:
 def test_placeholder_image_vector_detection() -> None:
     """Local-mode dummy ones(512) is recognized so server writes can omit it."""
     assert is_placeholder_image_vector([1.0] * IMAGE_EMBEDDING_DIM) is True
+    unit = IMAGE_EMBEDDING_DIM**-0.5
+    assert is_placeholder_image_vector([unit] * IMAGE_EMBEDDING_DIM) is True
+    mixed = [unit] * (IMAGE_EMBEDDING_DIM - 1) + [-unit]
+    assert is_placeholder_image_vector(mixed) is False
     assert is_placeholder_image_vector([0.1] * IMAGE_EMBEDDING_DIM) is False
     assert is_placeholder_image_vector(None) is True
 
