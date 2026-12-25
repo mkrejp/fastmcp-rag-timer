@@ -44,6 +44,7 @@ from rag.chunked_upload import (
     ChunkConflictError,
     ChunkedUploadError,
     ChunkedUploadStore,
+    StagingQuotaError,
     UploadExpiredError,
     UploadNotFoundError,
     UploadSessionMeta,
@@ -433,6 +434,8 @@ def _chunked_upload_http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=404, detail=str(exc))
     if isinstance(exc, UploadExpiredError):
         return HTTPException(status_code=410, detail=str(exc))
+    if isinstance(exc, StagingQuotaError):
+        return HTTPException(status_code=429, detail=str(exc))
     if isinstance(exc, ChunkConflictError):
         return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, ValueError):

@@ -217,6 +217,16 @@ def resolve_upload_max_bytes() -> int:
     return _positive_int_env("RAG_UPLOAD_MAX_BYTES", DEFAULT_UPLOAD_MAX_BYTES)
 
 
+def resolve_staging_max_sessions() -> int:
+    """Maximum live staging sessions (``RAG_STAGING_MAX_SESSIONS``)."""
+    return _positive_int_env("RAG_STAGING_MAX_SESSIONS", 100)
+
+
+def resolve_staging_quota_bytes() -> int:
+    """Maximum declared bytes of live staging sessions (``RAG_STAGING_QUOTA_BYTES``)."""
+    return _positive_int_env("RAG_STAGING_QUOTA_BYTES", 2 * 1024**3)
+
+
 def resolve_upload_ttl_seconds() -> int:
     """Staging TTL for chunked uploads in seconds (``RAG_UPLOAD_TTL_SECONDS``)."""
     return _positive_int_env("RAG_UPLOAD_TTL_SECONDS", DEFAULT_UPLOAD_TTL_SECONDS)

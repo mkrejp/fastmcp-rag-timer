@@ -264,3 +264,37 @@ def test_staging_recovers_chunk_after_restart_and_separates_ingest(
             writer = {"Authorization": "Bearer test-staging-writer"}
             ingested = second.post(f"{base}/ingest", headers=writer, json={})
             assert ingested.status_code == 200, ingested.text
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [("RAG_STAGING_MAX_SESSIONS", "1"), ("RAG_STAGING_QUOTA_BYTES", "10")],
+)
+def test_staging_init_enforces_quota(
+    rag_root: Path,
+    accnt_root: Path,
+    fake_embed: Callable[[str], list[float]],
+    monkeypatch: pytest.MonkeyPatch,
+    variable: str,
+    value: str,
+) -> None:
+    """A second session past either staging limit is refused."""
+    monkeypatch.setenv("APP_MODE", "ingester")
+    monkeypatch.setenv("RAG_STAGING_TOKEN", "test-staging-only")
+    monkeypatch.setenv(variable, value)
+    from rag.app import create_app
+
+    body = {
+        "queue_item_id": "item",
+        "filename": "a.txt",
+        "size": 8,
+        "sha256": _sha256(b"12345678"),
+    }
+    headers = {"Authorization": "Bearer test-staging-only"}
+    with patched_embeddings(fake_embed):
+        app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
+        with TestClient(app) as client:
+            first = client.post("/upload/staging/init", headers=headers, json=body)
+            second = client.post("/upload/staging/init", headers=headers, json=body)
+    assert first.status_code == 200, first.text
+    assert second.status_code == 429, second.text

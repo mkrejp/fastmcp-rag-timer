@@ -8,6 +8,7 @@ import math
 import os
 import re
 import shutil
+import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from rag.config import (
+    resolve_staging_max_sessions,
+    resolve_staging_quota_bytes,
     resolve_upload_chunk_size_default,
     resolve_upload_max_bytes,
     resolve_upload_max_chunk_size,
@@ -162,6 +165,13 @@ class ChunkConflictError(ChunkedUploadError):
             "Chunk already stored with different content",
             code="chunk_conflict",
         )
+
+
+class StagingQuotaError(ValueError):
+    """Raised when staging has no room for another session."""
+
+
+_staging_quota_lock = threading.Lock()
 
 
 class ChunkedUploadStore:
@@ -315,6 +325,41 @@ class ChunkedUploadStore:
         """Initialize a new chunked upload session."""
         if queue_item_id is None:
             self.cleanup_expired()
+            return self._new_session(
+                filename, size, sha256, content_type, chunk_size, queue_item_id
+            )
+        # Staging sessions share one volume: check the quota and create under one lock.
+        with _staging_quota_lock:
+            self._require_staging_room(size)
+            return self._new_session(
+                filename, size, sha256, content_type, chunk_size, queue_item_id
+            )
+
+    def _require_staging_room(self, size: int) -> None:
+        """Raise ``StagingQuotaError`` when another session would exceed a limit."""
+        self.cleanup_expired()
+        sizes = []
+        if self.uploads_dir.is_dir():
+            sizes = [
+                self._load_meta(child.name).size
+                for child in self.uploads_dir.iterdir()
+                if child.is_dir()
+            ]
+        if len(sizes) >= resolve_staging_max_sessions():
+            raise StagingQuotaError("Staging session limit reached")
+        if sum(sizes) + size > resolve_staging_quota_bytes():
+            raise StagingQuotaError("Staging byte quota exceeded")
+
+    def _new_session(
+        self,
+        filename: str,
+        size: int,
+        sha256: str,
+        content_type: str | None,
+        chunk_size: int | None,
+        queue_item_id: str | None,
+    ) -> UploadSessionMeta:
+        """Validate the request and persist a new session."""
         self.ensure_layout()
 
         safe_filename = Path(filename).name

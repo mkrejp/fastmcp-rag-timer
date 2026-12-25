@@ -29,7 +29,10 @@ With the standard `RAG_DATA_ROOT=/data/rag`, assembly and progress live under `/
 server keeps chunks across process restarts and drops the parts after sealing.
 During assembly, provision room for both the parts and the output. Sessions
 expire according to `RAG_UPLOAD_TTL_SECONDS` as resolved by the upload config.
-Expired sessions are swept on startup. A sealed file stays available until its
+Expired sessions are swept on startup and at each staging init.
+Staging init returns 429 once live sessions reach `RAG_STAGING_MAX_SESSIONS`
+(default 100) or their declared sizes would pass `RAG_STAGING_QUOTA_BYTES`
+(default 2 GiB); space is freed only when a session expires. A sealed file stays available until its
 session expires so RAGLoader can retry without a network upload. Chunk requests
 can wake the serverless ingester. The uploader should retry transient failures
 with backoff and refresh progress after waking.
