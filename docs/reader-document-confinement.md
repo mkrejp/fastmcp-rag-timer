@@ -8,12 +8,15 @@ this change as evidence of shared-tenant isolation.
 
 The external text/chunk handlers require an exact canonical lowercase UUID
 and one matching published index row with matching document metadata/content
-hash. No metadata-supplied path is opened. The configured root, catalog file,
-processed directory, document directory and fixed artifact files are opened
+hash. No metadata-supplied path is opened. Every configured root ancestor (normal relative roots resolved from the process's
+actual cwd, no parent components), catalog file, processed directory, document
+directory and fixed artifact files are opened
 using Linux directory-relative file descriptors and no-follow semantics;
-nonregular files, links, unknown/uncatalogued IDs, duplicate/malformed records,
-identity/digest mismatch and unavailable files fail closed. Only the initial
-trusted configured root path is accepted; no caller controls it. The anchored
+nonregular or multiply-linked files, any symlink, unknown/uncatalogued IDs,
+duplicate JSON keys, nonfinite JSON values, duplicate/malformed records,
+identity/digest mismatch and unavailable files fail closed. Only the trusted configured root path is accepted; no caller controls it.
+A publication scheme relying on symlink aliases or hardlinked files requires a
+separate verified policy; none is assumed here. The anchored
 reader is valid only inside its context and the chunk geo fallback uses that
 same reader rather than opening an unconfined path. The current catalog and
 volume remain trusted deployment inputs, not an authorization database.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -30,14 +31,17 @@ def test_reader_entrypoints_confine_document_id(
     response = client.get(f"/documents/{DOC}/text")
     assert response.status_code == 200
     assert response.json() == {"doc_id": DOC, "filename": "fixture.txt", "text": TEXT}
-    for i, bad in enumerate((OTHER, str(outside), "../../outside", DOC.upper()), start=10):
+    for i, bad in enumerate(
+        (OTHER, str(outside), "../../outside", DOC.upper()), start=10
+    ):
         assert (
             _call_tool(client, "get_document_text", {"doc_id": bad}, call_id=i)
             == "Document not found."
         )
-        assert _call_tool(
-            client, "get_document_chunks", {"doc_id": bad}, call_id=i + 10
-        ) == "Document chunks not found."
+        assert (
+            _call_tool(client, "get_document_chunks", {"doc_id": bad}, call_id=i + 10)
+            == "Document chunks not found."
+        )
     missing = client.get(f"/documents/{OTHER}/text")
     assert missing.status_code == 404
     assert missing.json() == {"detail": "Document text not found"}
@@ -54,3 +58,24 @@ def test_reader_entrypoints_confine_document_id(
     response = client.get(f"/documents/{DOC}/text")
     assert response.status_code == 404
     assert response.json() == missing.json()
+
+    # A local publication mistake must not turn a stored artifact into a
+    # cross-root hard link or ambiguous JSON record.
+    text_path = directory / "fulltext.txt"
+    text_path.unlink()
+    text_path.write_text(TEXT, encoding="utf-8")
+    alias = outside / "linked.txt"
+    os.link(text_path, alias)
+    try:
+        assert (
+            _call_tool(client, "get_document_text", {"doc_id": DOC}, call_id=32)
+            == "Document not found."
+        )
+        assert client.get(f"/documents/{DOC}/text").json() == missing.json()
+    finally:
+        alias.unlink()
+    (directory / "chunks.json").write_text('[{"page": 1, "page": 0}]', encoding="utf-8")
+    assert (
+        _call_tool(client, "get_document_chunks", {"doc_id": DOC}, call_id=33)
+        == "Document chunks not found."
+    )

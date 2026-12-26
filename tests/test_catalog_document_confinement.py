@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 
 from rag.storage import CatalogDocumentUnavailable, RagStorage
@@ -84,9 +85,16 @@ class CatalogDocumentConfinementTests(unittest.TestCase):
     def test_invalid_unknown_and_uncatalogued_ids_deny(self) -> None:
         write_fixture(self.root, OTHER, catalog=False)
         for doc_id in (
-            UNKNOWN, OTHER, DOC.upper(), f" {DOC}", f"{DOC}\n",
-            "../../outside", str(self.outside), "a/../" + DOC,
-            f"{DOC}/../../outside", "%2e%2e%2foutside",
+            UNKNOWN,
+            OTHER,
+            DOC.upper(),
+            f" {DOC}",
+            f"{DOC}\n",
+            "../../outside",
+            str(self.outside),
+            "a/../" + DOC,
+            f"{DOC}/../../outside",
+            "%2e%2e%2foutside",
         ):
             self.denied(doc_id)
             self.denied(doc_id, chunks=True)
@@ -141,6 +149,68 @@ class CatalogDocumentConfinementTests(unittest.TestCase):
         alias.symlink_to(self.root, target_is_directory=True)
         self.storage = RagStorage(alias)
         self.denied(DOC)
+
+    def test_hardlinked_index_metadata_and_artifacts_deny(self) -> None:
+        for path in (
+            self.root / "index.json",
+            self.doc / "meta.json",
+            self.doc / "fulltext.txt",
+            self.doc / "chunks.json",
+        ):
+            link = self.outside / (path.name + ".link")
+            os.link(path, link)
+            try:
+                self.denied(DOC, chunks=path.name == "chunks.json")
+            finally:
+                link.unlink()
+
+    def test_strict_json_rejects_duplicate_and_nonfinite_records(self) -> None:
+        index = self.root / "index.json"
+        meta = self.doc / "meta.json"
+        chunks = self.doc / "chunks.json"
+        originals = {p: p.read_text(encoding="utf-8") for p in (index, meta, chunks)}
+        for path, invalid in (
+            (index, f'[{{"doc_id":"{OTHER}","doc_id":"{DOC}","sha256":"{DIGEST}"}}]'),
+            (
+                meta,
+                originals[meta].replace(
+                    f'"doc_id": "{DOC}"', f'"doc_id": "{OTHER}", "doc_id": "{DOC}"'
+                ),
+            ),
+            (chunks, '[{"page":1,"page":0}]'),
+            (index, f'[{{"doc_id":"{DOC}","sha256":"{DIGEST}","bad":NaN}}]'),
+            (
+                meta,
+                originals[meta].replace('"chunk_count": 1', '"chunk_count": Infinity'),
+            ),
+            (chunks, '[{"lat":-Infinity}]'),
+            (chunks, '[{"lat":1e999}]'),
+        ):
+            with self.subTest(path=path.name, data=invalid):
+                self.assertNotEqual(invalid, originals[path])
+                try:
+                    path.write_text(invalid, encoding="utf-8")
+                    self.denied(DOC, chunks=path == chunks)
+                finally:
+                    path.write_text(originals[path], encoding="utf-8")
+
+    def test_root_ancestor_link_refused_and_normal_relative_root_works(self) -> None:
+        parent = self.root.parent
+        alias = parent / "alias"
+        alias.symlink_to(parent, target_is_directory=True)
+        self.storage = RagStorage(alias / "reader")
+        self.denied(DOC)
+        with chdir(parent):
+            self.storage = RagStorage(Path("reader"))
+            with self.storage.catalog_document(DOC) as view:
+                self.assertEqual(view.read_fulltext(DOC), TEXT)
+            self.storage = RagStorage(Path("alias") / "reader")
+            self.denied(DOC)
+            self.storage = RagStorage(Path("reader") / ".." / "reader")
+            self.denied(DOC)
+        self.storage = RagStorage(self.root.absolute())
+        with self.storage.catalog_document(DOC) as view:
+            self.assertEqual(view.read_fulltext(DOC), TEXT)
 
     def test_nonregular_artifact_does_not_block_or_read(self) -> None:
         p = self.doc / "fulltext.txt"
