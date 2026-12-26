@@ -6,7 +6,9 @@ import json
 import os
 import re
 import shutil
+import stat
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -337,6 +339,89 @@ class DocumentMeta:
         )
 
 
+class CatalogDocumentUnavailable(Exception):
+    """Fixed refusal for an invalid, missing, or unconfined catalog document."""
+
+    def __init__(self) -> None:
+        super().__init__("Document not found")
+
+
+@contextmanager
+def _catalog_directory(path: str | Path, *, parent_fd: int | None = None) -> Iterator[int]:
+    """Open an anchored directory without following a symlink."""
+    # The supported deployment is Linux. Fail closed on platforms lacking
+    # directory-relative opens or O_NOFOLLOW rather than falling back to paths.
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise CatalogDocumentUnavailable()
+    if os.open not in os.supports_dir_fd:
+        raise CatalogDocumentUnavailable()
+    fd = os.open(
+        path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd
+    )
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _catalog_read_at(directory_fd: int, name: str) -> str | None:
+    """Read one regular file relative to an anchored directory (no symlinks)."""
+    try:
+        fd = os.open(
+            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd
+        )
+    except FileNotFoundError:
+        return None
+    # A FIFO/device/directory must not be read, even if it is catalog-named.
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise CatalogDocumentUnavailable()
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1  # fdopen owns the descriptor now.
+            return handle.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+class CatalogDocumentReader:
+    """Single published document read view, scoped to a directory descriptor."""
+
+    def __init__(self, doc_id: str, directory_fd: int, meta: DocumentMeta) -> None:
+        self._doc_id = doc_id
+        self._fd = directory_fd
+        self._meta = meta
+
+    def _require_id(self, doc_id: str) -> None:
+        if self._fd < 0 or doc_id != self._doc_id:
+            raise CatalogDocumentUnavailable()
+
+    def _invalidate(self) -> None:
+        """Prevent using a descriptor after the owning context exits."""
+        self._fd = -1
+
+    def read_meta(self, doc_id: str) -> DocumentMeta:
+        """Return metadata verified against the catalog when the view opened."""
+        self._require_id(doc_id)
+        return self._meta
+
+    def read_fulltext(self, doc_id: str) -> str | None:
+        """Read only the fixed fulltext artifact under this exact document."""
+        self._require_id(doc_id)
+        return _catalog_read_at(self._fd, "fulltext.txt")
+
+    def read_chunks(self, doc_id: str) -> list[dict[str, Any]] | None:
+        """Read only the fixed chunk artifact; never follow metadata paths."""
+        self._require_id(doc_id)
+        raw = _catalog_read_at(self._fd, "chunks.json")
+        if raw is None:
+            return None
+        data = json.loads(raw)
+        if not isinstance(data, list):
+            raise CatalogDocumentUnavailable()
+        return data
+
+
 class RagStorage:
     """Manage originals, processed artifacts, and the document catalog."""
 
@@ -524,6 +609,68 @@ class RagStorage:
             encoding="utf-8",
         )
         self.upsert_index_entry(meta)
+
+    @contextmanager
+    def catalog_document(self, doc_id: str) -> Iterator[CatalogDocumentReader]:
+        """Open a published catalog document for read-only external tool access.
+
+        Existing bearer authorization grants access to the reader's catalog,
+        not arbitrary paths. This does not invent a per-document or tenant ACL.
+        Use an exact generated lowercase UUID, one matching index row and its
+        matching metadata; then anchor all fixed artifact reads to the same
+        no-follow directory descriptor. Invalid, stale, malformed, missing or
+        unconfined records all refuse with the same client-safe result.
+        """
+        if (
+            not isinstance(doc_id, str)
+            or not _DOC_ID_RE.fullmatch(doc_id)
+            or doc_id != doc_id.lower()
+        ):
+            raise CatalogDocumentUnavailable()
+        try:
+            with _catalog_directory(self.root) as root_fd:
+                index_text = _catalog_read_at(root_fd, "index.json")
+                index = json.loads(index_text) if index_text is not None else None
+                if not isinstance(index, list):
+                    raise CatalogDocumentUnavailable()
+                rows = [
+                    row for row in index
+                    if isinstance(row, dict) and row.get("doc_id") == doc_id
+                ]
+                if len(rows) != 1:
+                    raise CatalogDocumentUnavailable()
+                with _catalog_directory(
+                    "processed", parent_fd=root_fd
+                ) as processed_fd:
+                    with _catalog_directory(
+                        doc_id, parent_fd=processed_fd
+                    ) as doc_fd:
+                        meta_text = _catalog_read_at(doc_fd, "meta.json")
+                        data = json.loads(meta_text) if meta_text is not None else None
+                        if (
+                            not isinstance(data, dict)
+                            or data.get("doc_id") != doc_id
+                            or not isinstance(data.get("sha256"), str)
+                            or not re.fullmatch(r"[a-f0-9]{64}", data["sha256"])
+                            or rows[0].get("sha256") != data["sha256"]
+                        ):
+                            raise CatalogDocumentUnavailable()
+                        meta = DocumentMeta.from_dict(data)
+                        reader = CatalogDocumentReader(doc_id, doc_fd, meta)
+                        try:
+                            yield reader
+                        finally:
+                            reader._invalidate()
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+            RecursionError,
+        ) as exc:
+            raise CatalogDocumentUnavailable() from exc
 
     def read_meta(self, doc_id: str) -> DocumentMeta | None:
         """Load document metadata, or ``None`` if missing."""
