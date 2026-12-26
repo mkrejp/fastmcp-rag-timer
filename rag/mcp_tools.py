@@ -80,7 +80,7 @@ from rag.search_hits import (
     page_image_id_for_hit,
     resolved_source_url,
 )
-from rag.storage import ImageMeta, RagStorage
+from rag.storage import CatalogDocumentUnavailable, ImageMeta, RagStorage
 from rag.trails_sync import forward_locality_links
 from rag.trails_sync import sync_layer_objects_to_trails as run_sync_layer_objects
 from rag.trails_sync import sync_links_to_trails as run_sync_links_to_trails
@@ -534,10 +534,14 @@ def register_mcp_tools(
         """
 
         def _body() -> str:
-            text = storage.read_fulltext(doc_id)
-            if text is None:
-                return f"Document not found: {doc_id}"
-            return text
+            try:
+                with storage.catalog_document(doc_id) as document:
+                    text = document.read_fulltext(doc_id)
+                    if text is not None:
+                        return text
+            except CatalogDocumentUnavailable:
+                pass
+            return "Document not found."
 
         return await _run_heavy_read(
             "get_document_text", request_chars=len(doc_id), fn=_body
@@ -553,11 +557,15 @@ def register_mcp_tools(
         """
 
         def _body() -> str:
-            chunks = storage.read_chunks(doc_id)
-            if chunks is None:
-                return f"Document chunks not found: {doc_id}"
-            items = enrich_document_chunks(storage, doc_id, chunks)
-            return json.dumps(items, ensure_ascii=False, indent=2)
+            try:
+                with storage.catalog_document(doc_id) as document:
+                    chunks = document.read_chunks(doc_id)
+                    if chunks is not None:
+                        items = enrich_document_chunks(document, doc_id, chunks)
+                        return json.dumps(items, ensure_ascii=False, indent=2)
+            except CatalogDocumentUnavailable:
+                pass
+            return "Document chunks not found."
 
         return await _run_heavy_read(
             "get_document_chunks", request_chars=len(doc_id), fn=_body

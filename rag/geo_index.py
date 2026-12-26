@@ -35,7 +35,7 @@ from rag.ingest import stable_image_point_id, stable_point_id
 from rag.logging_setup import get_logger
 from rag.qdrant_scan import iter_scrolled_points
 from rag.search_hits import attach_source_url_and_page
-from rag.storage import ImageMeta, RagStorage
+from rag.storage import CatalogDocumentReader, ImageMeta, RagStorage
 from rag.verification_meta import is_hidden_doc_status
 
 logger = get_logger("rag.geo_index")
@@ -969,7 +969,9 @@ def list_geo_refinements(
     }
 
 
-def document_geo_fallback(storage: RagStorage, doc_id: str) -> dict[str, Any] | None:
+def document_geo_fallback(
+    storage: RagStorage | CatalogDocumentReader, doc_id: str
+) -> dict[str, Any] | None:
     """Return document-level geo metadata for search-hit and list fallback.
 
     Includes disk meta (``lat``/``lon`` and extra keys such as ``Souradnice``)
@@ -989,7 +991,7 @@ def document_geo_fallback(storage: RagStorage, doc_id: str) -> dict[str, Any] | 
 
 
 def compact_document_geo_fallback(
-    storage: RagStorage, doc_id: str
+    storage: RagStorage | CatalogDocumentReader, doc_id: str
 ) -> dict[str, Any] | None:
     """Scan document fulltext for coordinates once, then drop the raw text.
 
@@ -1012,7 +1014,7 @@ def compact_document_geo_fallback(
 
 
 def enrich_document_chunks(
-    storage: RagStorage,
+    storage: RagStorage | CatalogDocumentReader,
     doc_id: str,
     chunks: list[Any],
 ) -> list[Any]:

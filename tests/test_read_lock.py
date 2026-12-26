@@ -217,17 +217,18 @@ def test_health_stays_fast_during_fulltext_read(
     monkeypatch: MonkeyPatch,
 ) -> None:
     """``/health`` stays off-loop while a full-text MCP read holds the worker."""
-    from rag.storage import RagStorage as RealStorage
+    from rag.storage import CatalogDocumentReader
+    from tests.test_catalog_document_confinement import DOC, write_fixture
 
     started = Event()
 
-    def _slow_read(self: RealStorage, doc_id: str) -> str | None:
+    def _slow_read(self: CatalogDocumentReader, doc_id: str) -> str | None:
         """Hold the worker thread so health can race a full-text read."""
         started.set()
         time.sleep(0.4)
         return "held fulltext"
 
-    monkeypatch.setattr("rag.storage.RagStorage.read_fulltext", _slow_read)
+    monkeypatch.setattr("rag.storage.CatalogDocumentReader.read_fulltext", _slow_read)
 
     health_ms: list[float] = []
     with patched_embeddings(fake_embed):
@@ -235,6 +236,7 @@ def test_health_stays_fast_during_fulltext_read(
 
         app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
         with TestClient(app, headers=AUTH_HEADERS) as client:
+            write_fixture(rag_root)
 
             def _probe() -> None:
                 """Hit /health while get_document_text is in the worker thread."""
@@ -251,7 +253,7 @@ def test_health_stays_fast_during_fulltext_read(
             text = _call_tool(
                 client,
                 "get_document_text",
-                {"doc_id": "held"},
+                {"doc_id": DOC},
                 call_id=2,
             )
             probe.join(timeout=8)

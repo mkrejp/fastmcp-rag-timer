@@ -110,7 +110,7 @@ from rag.remote import (
     fetch_remote_bytes,
     filename_from_url,
 )
-from rag.storage import RagStorage
+from rag.storage import CatalogDocumentUnavailable, RagStorage
 from rag.verification_meta import DocumentMetadataError
 
 MAX_IMAGE_HTTP_BYTES = 50 * 1024 * 1024
@@ -1345,16 +1345,19 @@ async def get_document_text_http(doc_id: str, request: Request) -> Response:
     storage = _storage(request)
 
     def _work() -> tuple[bytes, int] | None:
-        text = storage.read_fulltext(doc_id)
-        if text is None:
-            return None
-        meta = storage.read_meta(doc_id)
-        payload = {
-            "doc_id": doc_id,
-            "filename": meta.filename if meta else None,
-            "text": text,
-        }
-        return _encode_json(payload), len(text.encode("utf-8"))
+        try:
+            with storage.catalog_document(doc_id) as document:
+                text = document.read_fulltext(doc_id)
+                if text is not None:
+                    payload = {
+                        "doc_id": doc_id,
+                        "filename": document.read_meta(doc_id).filename,
+                        "text": text,
+                    }
+                    return _encode_json(payload), len(text.encode("utf-8"))
+        except CatalogDocumentUnavailable:
+            pass
+        return None
 
     try:
         result = await run_heavy_read(_work)

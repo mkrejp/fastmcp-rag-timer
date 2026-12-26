@@ -29,7 +29,7 @@ from tests.test_mcp_search import _call_tool, _initialize
 if TYPE_CHECKING:
     from _pytest.monkeypatch import MonkeyPatch
 
-DOC_ID = "doc-large-chunks"
+DOC_ID = "42345678-1234-4234-8234-123456789abc"
 LABELED_LAT = 49.195220
 LABELED_LON = 16.607960
 CHUNK_OWN_LAT = 50.0755
@@ -197,10 +197,10 @@ def test_incomplete_or_unusable_metadata_coords_match_naive_scan(
 
 
 def test_get_document_chunks_missing_id(client: TestClient) -> None:
-    """A missing document id should return the not-found string."""
+    """A missing document ID should return the uniform not-found string."""
     _initialize(client)
     text = _call_tool(client, "get_document_chunks", {"doc_id": "missing-doc"})
-    assert text == "Document chunks not found: missing-doc"
+    assert text == "Document chunks not found."
 
 
 def test_large_document_chunks_unchanged_and_health_stays_fast(
