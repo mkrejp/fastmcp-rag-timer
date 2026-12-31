@@ -150,6 +150,15 @@ The FastEmbed BGE-M3 ONNX download is ~2.3GB on the first FastEmbed query or Fas
 See [embedding provider](docs/embedding-provider.md).
 Keep Novita keys in runtime variables; never commit them.
 
+### Monthly AI budget of the ship (opt-in, `HUB_BUDGET_URL`)
+
+acp-hub keeps one monthly limit in USD for all paid, automated AI use of a ship (its `docs/ai-budget.md`). With
+`HUB_BUDGET_URL` (`https://<hub>/budget`) and `HUB_PACE_READ_KEY` set, embeddings, rerank, the chat helper, picture
+captions and InferenceBay reserve their estimated price there before each call and report the real price after it
+(`rag/ship_budget.py`). Without the hub's yes there is no paid call: a load stops with `ship_budget_spent` or
+`ship_budget_unreachable`, captions fall back to extracted text, rerank and chat are skipped. The last 5% of the
+month's money is kept for search queries. Unset: no check.
+
 ### Fleet pace (opt-in, `HUB_PACE_URL`)
 
 The Fleet Throttle panel rings a fleet **pace**. acp-hub stores it and serves `GET /pace` (the contract is in acp-hub

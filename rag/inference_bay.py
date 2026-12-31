@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from rag import ship_budget
 from rag.accounting import get_global_store
 from rag.inference_ledger import BayError, Ledger, Ticket, default_ledger
 from rag.logging_setup import get_logger
@@ -346,6 +347,28 @@ def cost(provider: Provider, model: str, tokens_in: int, tokens_out: int) -> flo
     return (tokens_in * price[0] + tokens_out * price[1]) / 1_000_000
 
 
+def _ship_usd(
+    provider: Provider, model: str, tokens_in: int, tokens_out: int
+) -> float:
+    """Return the price in USD for the ship's budget; an unknown one counts high."""
+    if provider.price(model) is None:
+        return ship_budget.price_usd(model, tokens_in, tokens_out)
+    rate = 1.0 if provider.currency == "USD" else ship_budget.EUR_USD
+    return cost(provider, model, tokens_in, tokens_out) * rate
+
+
+def _reply_usd(
+    provider: Provider, model: str, response: requests.Response
+) -> float | None:
+    """Return the real price of a reply in USD, or ``None`` when not reported."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    used = _usage(body) if isinstance(body, dict) else None
+    return None if used is None else _ship_usd(provider, model, *used)
+
+
 def _retry_after(response: requests.Response, attempt: int) -> float:
     """Return the wait before a retry: ``Retry-After`` or jittered backoff."""
     try:
@@ -406,13 +429,23 @@ def _post(
         )
         wait = _backoff(attempt)
         try:
-            response = requests.post(
-                f"{provider.base_url}{path}",
-                json=body,
-                headers={"Authorization": f"Bearer {provider.key()}"},
-                timeout=TIMEOUT_SECONDS,
-                allow_redirects=False,
-            )
+            with ship_budget.paid_call(
+                "rag-loader", _ship_usd(provider, model, *estimate)
+            ) as call:
+                response = requests.post(
+                    f"{provider.base_url}{path}",
+                    json=body,
+                    headers={"Authorization": f"Bearer {provider.key()}"},
+                    timeout=TIMEOUT_SECONDS,
+                    allow_redirects=False,
+                )
+                if response.status_code == 200:
+                    call.settle(_reply_usd(provider, model, response))
+                elif response.status_code < 500:
+                    call.settle(0.0)
+        except ship_budget.ShipBudgetError as exc:
+            ledger.settle(ticket, 0.0)
+            raise BayError(str(exc)) from None
         except requests.ConnectTimeout:
             ledger.settle(ticket, 0.0)
             last = "unreachable"

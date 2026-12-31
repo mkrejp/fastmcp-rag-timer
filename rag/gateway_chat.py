@@ -16,6 +16,7 @@ from typing import Any, Mapping, Sequence
 
 import requests
 
+from rag import ship_budget
 from rag.accounting import get_global_store, today_outbound_calls
 from rag.logging_setup import get_logger
 from rag.novita_rerank import classify_upstream_error
@@ -275,11 +276,19 @@ def complete_chat(
     }
     started = time.perf_counter()
     try:
-        response = requests.post(
-            url, json=body, headers=headers, timeout=CHAT_TIMEOUT_SECONDS
-        )
-        response.raise_for_status()
-        payload = response.json()
+        chars = sum(len(str(item.get("content") or "")) for item in messages)
+        with ship_budget.paid_call(
+            "rag-search",
+            ship_budget.price_usd(
+                model, ship_budget.estimate_tokens(chars), resolve_chat_max_tokens()
+            ),
+        ) as call:
+            response = requests.post(
+                url, json=body, headers=headers, timeout=CHAT_TIMEOUT_SECONDS
+            )
+            response.raise_for_status()
+            payload = response.json()
+            call.settle(ship_budget.usage_usd(model, payload))
         if not isinstance(payload, dict):
             raise ValueError("non-object JSON")
         prompt_tokens, total_tokens = _parse_usage(payload)
@@ -315,6 +324,8 @@ def complete_chat(
             total_tokens=total_tokens,
         )
         return content.strip()
+    except ship_budget.ShipBudgetError:
+        raise RuntimeError("skipped_budget") from None
     except RuntimeError:
         raise
     except Exception as exc:
