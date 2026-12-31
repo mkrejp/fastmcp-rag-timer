@@ -347,9 +347,7 @@ def cost(provider: Provider, model: str, tokens_in: int, tokens_out: int) -> flo
     return (tokens_in * price[0] + tokens_out * price[1]) / 1_000_000
 
 
-def _ship_usd(
-    provider: Provider, model: str, tokens_in: int, tokens_out: int
-) -> float:
+def _ship_usd(provider: Provider, model: str, tokens_in: int, tokens_out: int) -> float:
     """Return the price in USD for the ship's budget; an unknown one counts high."""
     if provider.price(model) is None:
         return ship_budget.price_usd(model, tokens_in, tokens_out)

@@ -42,6 +42,7 @@ class Net:
         self.granted: Any = True
         self.hub_status = 200
         self.provider: Any = Reply({})
+        self.error: Exception | None = None
 
     def post(self, url: str, **kwargs: Any) -> Reply:
         """Stand in for ``requests.post``."""
@@ -49,8 +50,8 @@ class Net:
             self.hub.append((url[len(HUB) :], kwargs["json"]))
             return Reply({"granted": self.granted, "settled": True}, self.hub_status)
         self.paid.append(url)
-        if isinstance(self.provider, Exception):
-            raise self.provider
+        if self.error is not None:
+            raise self.error
         return self.provider
 
 
@@ -135,7 +136,7 @@ def test_refused_call_costs_nothing_and_a_timeout_stays_charged(net: Net) -> Non
         embeddings._get_novita_embeddings_batch(["text"])
     assert net.hub[-1][1]["usd"] == 0.0
     net.hub.clear()
-    net.provider = requests.Timeout("slow")
+    net.error = requests.Timeout("slow")
     with pytest.raises(requests.Timeout):
         embeddings._get_novita_embeddings_batch(["text"])
     assert [path for path, _ in net.hub] == ["/reserve"]
