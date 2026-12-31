@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from rag import ship_budget
 from rag.config import (
     FIGURE_INDEX_VERSION,
     resolve_figure_llm_max_calls_per_doc,
@@ -444,19 +445,28 @@ def _llm_summary_via_backend(
     import requests
 
     try:
-        response = requests.post(
-            "https://api.novita.ai/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model,
-                "messages": messages,
-                "temperature": 0.2,
-                "max_tokens": _OPENROUTER_MAX_TOKENS,
-            },
-            timeout=60,
-        )
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"]
+        chars = sum(len(str(item.get("content") or "")) for item in messages)
+        with ship_budget.paid_call(
+            "rag-loader",
+            ship_budget.price_usd(
+                model, ship_budget.estimate_tokens(chars), _OPENROUTER_MAX_TOKENS
+            ),
+        ) as call:
+            response = requests.post(
+                "https://api.novita.ai/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.2,
+                    "max_tokens": _OPENROUTER_MAX_TOKENS,
+                },
+                timeout=60,
+            )
+            response.raise_for_status()
+            body = response.json()
+            call.settle(ship_budget.usage_usd(model, body))
+        content = body["choices"][0]["message"]["content"]
         parsed = _parse_llm_payload(
             str(content or ""), span_texts, related_text_refs=related_text_refs
         )

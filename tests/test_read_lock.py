@@ -354,12 +354,15 @@ def test_native_cancel_keeps_slot_until_worker_ends(monkeypatch: MonkeyPatch) ->
         while not started.is_set():
             await asyncio.sleep(0.01)
         task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        await asyncio.sleep(0.05)
         assert fulltext_reads_in_flight() == 1
         with pytest.raises(FulltextReadBusyError):
             await run_heavy_read(lambda: None)
         finish.set()
+        # Before anyio 4.17 the cancelled caller returns at once, since then
+        # only when its worker has ended. The slot is kept in both cases.
+        with pytest.raises(asyncio.CancelledError):
+            await task
         while fulltext_reads_in_flight():
             await asyncio.sleep(0.01)
         assert await run_heavy_read(lambda: "free") == "free"

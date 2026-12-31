@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 import requests
 
+from rag import ship_budget
 from rag.accounting import get_global_store, today_outbound_calls
 from rag.logging_setup import get_logger
 
@@ -190,14 +191,23 @@ def rerank_texts(
     }
     started = time.perf_counter()
     try:
-        response = requests.post(
-            NOVITA_RERANK_URL,
-            json=body,
-            headers=headers,
-            timeout=RERANK_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        payload = response.json()
+        # A reranker reads the query again with every document.
+        chars = sum(len(text) + len(query) for text in texts)
+        with ship_budget.paid_call(
+            "rag-search",
+            ship_budget.price_usd(
+                NOVITA_RERANK_MODEL, ship_budget.estimate_tokens(chars)
+            ),
+        ) as call:
+            response = requests.post(
+                NOVITA_RERANK_URL,
+                json=body,
+                headers=headers,
+                timeout=RERANK_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            call.settle(ship_budget.usage_usd(NOVITA_RERANK_MODEL, payload))
         if not isinstance(payload, dict):
             raise ValueError("non-object JSON")
         results = _parse_results(payload)
@@ -209,6 +219,8 @@ def rerank_texts(
             total_tokens=total_tokens,
         )
         return results
+    except ship_budget.ShipBudgetError:
+        raise RuntimeError("skipped_budget") from None
     except RuntimeError:
         raise
     except Exception as exc:

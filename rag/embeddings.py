@@ -10,6 +10,7 @@ from typing import Any, Literal, Sequence, cast
 
 import requests
 
+from rag import ship_budget
 from rag.accounting import get_global_store
 from rag.config import resolve_embed_batch, resolve_rag_data_root
 from rag.logging_setup import get_logger
@@ -356,8 +357,12 @@ def _get_novita_embeddings_batch(
     *,
     api_key: str | None = None,
     expected_dim: int | None = None,
+    search: bool = False,
 ) -> list[list[float]]:
-    """Embed ``texts`` in one Novita request (OpenAI ``input`` array)."""
+    """Embed ``texts`` in one Novita request (OpenAI ``input`` array).
+
+    ``search`` marks a query, which may use the last part of the ship's budget.
+    """
     if not texts:
         return []
     key = api_key if api_key is not None else resolve_api_key()
@@ -371,11 +376,18 @@ def _get_novita_embeddings_batch(
     payload: dict[str, Any] = {"input": list(texts), "model": NOVITA_EMBEDDING_MODEL}
     started = time.perf_counter()
     try:
-        response = requests.post(
-            NOVITA_EMBEDDING_URL, json=payload, headers=headers, timeout=60
-        )
-        response.raise_for_status()
-        body = response.json()
+        tokens = ship_budget.estimate_tokens(sum(len(text) for text in texts))
+        with ship_budget.paid_call(
+            "rag-search" if search else "rag-loader",
+            ship_budget.price_usd(NOVITA_EMBEDDING_MODEL, tokens),
+            essential=search,
+        ) as call:
+            response = requests.post(
+                NOVITA_EMBEDDING_URL, json=payload, headers=headers, timeout=60
+            )
+            response.raise_for_status()
+            body = response.json()
+            call.settle(ship_budget.usage_usd(NOVITA_EMBEDDING_MODEL, body))
         rows = body["data"]
         if not isinstance(rows, list) or len(rows) != len(texts):
             raise ValueError(
@@ -435,9 +447,9 @@ def _get_novita_embeddings_batch(
 def _get_novita_embedding(
     text: str, *, api_key: str | None = None, expected_dim: int | None = None
 ) -> list[float]:
-    """Embed ``text`` with Novita's OpenAI-compatible BGE-M3 endpoint."""
+    """Embed the query ``text`` with Novita's OpenAI-compatible BGE-M3 endpoint."""
     return _get_novita_embeddings_batch(
-        [text], api_key=api_key, expected_dim=expected_dim
+        [text], api_key=api_key, expected_dim=expected_dim, search=True
     )[0]
 
 

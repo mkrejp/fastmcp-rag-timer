@@ -14,6 +14,8 @@ from typing import Any, Literal
 
 import requests
 
+from rag import ship_budget
+
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_KEY_NAME = "OPENROUTER_API_KEY"
 OPENROUTER_MANAGEMENT_KEY_NAME = "OPENROUTER_MANAGEMENT_KEY"
@@ -158,20 +160,28 @@ def openrouter_chat_completion(
             return None
         payload["provider"] = {"only": [slug]}
     try:
-        response = requests.post(
-            f"{OPENROUTER_BASE_URL}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://github.com/mkrejp/fastmcp-rag-timer",
-                "X-Title": "fastmcp-rag-timer-ragloader-figure",
-            },
-            json=payload,
-            timeout=_CHAT_TIMEOUT_SECONDS,
+        chars = sum(len(str(item.get("content") or "")) for item in messages)
+        estimate = ship_budget.price_usd(
+            catalog, ship_budget.estimate_tokens(chars), max_tokens or 4096
         )
-        if response.status_code >= 400:
-            return None
-        body: Any = response.json()
+        with ship_budget.paid_call("rag-loader", estimate) as call:
+            response = requests.post(
+                f"{OPENROUTER_BASE_URL}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "https://github.com/mkrejp/fastmcp-rag-timer",
+                    "X-Title": "fastmcp-rag-timer-ragloader-figure",
+                },
+                json=payload,
+                timeout=_CHAT_TIMEOUT_SECONDS,
+            )
+            if response.status_code >= 400:
+                if response.status_code < 500:
+                    call.settle(0.0)
+                return None
+            body: Any = response.json()
+            call.settle(ship_budget.usage_usd(catalog, body))
         choices = body.get("choices") if isinstance(body, dict) else None
         if not isinstance(choices, list) or not choices:
             return None
@@ -186,7 +196,7 @@ def openrouter_chat_completion(
             return None
         stripped = content.strip()
         return stripped or None
-    except requests.RequestException:
+    except (requests.RequestException, ship_budget.ShipBudgetError):
         return None
 
 
